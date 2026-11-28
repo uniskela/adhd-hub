@@ -284,6 +284,7 @@ class DraftPlan(Contract):
         "awaiting_remote_approval",
         "reconciling_remote",
         "reconciled",
+        "remote_recovered",
         "remote_partial",
     ] = "draft"
     version: int = 1
@@ -314,3 +315,5 @@ class DraftPatch(Contract):
 
 class PhaseSelection(Contract):
     phase: Literal["local", "remote"] = "local"
+    issue_numbers: Annotated[list[IssueNumber], Field(max_length=25)] = Field(default_factory=list)
+    refresh_source: Override | None = None

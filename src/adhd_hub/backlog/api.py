@@ -114,11 +114,11 @@ def build_backlog_router(backlog: BacklogService, auth_dep) -> APIRouter:
 
     @router.post("/plans/{plan_id}/preview")
     def preview(plan_id: str, payload: PhaseSelection):
-        return _call(migration.preview, plan_id, payload.phase)
+        return _call(migration.preview, plan_id, payload.phase, payload.issue_numbers, payload.refresh_source)
 
     @router.post("/plans/{plan_id}/submit")
     def submit(plan_id: str, payload: PhaseSelection):
-        return _call(migration.submit, plan_id, payload.phase)
+        return _call(migration.submit, plan_id, payload.phase, payload.issue_numbers, payload.refresh_source)
 
     @router.get("/operations/{operation_id}")
     def operation(operation_id: str):
@@ -142,6 +142,10 @@ def build_backlog_router(backlog: BacklogService, auth_dep) -> APIRouter:
     @router.post("/plans/{plan_id}/items/{number}/detach")
     def detach(plan_id: str, number: IssuePath, preview_only: bool = False):
         return _call(migration.detach, plan_id, number, preview_only)
+
+    @router.post("/plans/{plan_id}/items/{number}/reopen")
+    def reopen(plan_id: str, number: IssuePath, preview_only: bool = False):
+        return _call(migration.reopen, plan_id, number, preview_only)
 
     @router.get("/snapshots/{snapshot_id}")
     def snapshot(snapshot_id: str, include_comments: bool = False):

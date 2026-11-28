@@ -69,3 +69,77 @@ Development verification uses isolated GitHub and Gitea transports and temporary
 SQLite databases. The current API is intended for authenticated operators and
 agents. Its snapshots contain original issue material, so apply the same access
 and retention controls as for the rest of your Hub backup.
+
+## Approve forge reconciliation separately
+
+Allow reconciliation explicitly with `ADHD_HUB_BACKLOG_REMOTE_PROJECTS`. The
+forge credential must have issue write access, the authenticated account must be
+identifiable, and the repository needs an existing `adhd-hub-migrated` label.
+Choose up to 25 issues with verified migrate or consolidate results.
+The snapshot must have capacity for subsequent write verification and recovery.
+
+1. Preview and submit `{"phase":"remote","issue_numbers":[123]}` using the plan's
+   existing preview and submit endpoints. Check the approved forge account,
+   issue identities, exact comment, label, and closure reason. GitHub uses
+   `not_planned`. Gitea uses the issue state and migration comment.
+2. Approve the pending action from an interactive session with the operator key.
+   Send `confirm_remote_changes: true`, the `approval_hash`,
+   `expected_close_count`, and `expected_comment_count` from the preview.
+3. Inspect the operation's per-issue steps. The worker checks the durable local
+   receipt and source evidence before each mutation. It records a write intent
+   before sending a request and verifies the requested effect from the forge
+   before advancing. Verification is also recorded in the Hub activity ledger.
+
+For a project in `ADHD_HUB_BACKLOG_REQUIRE_BACKUP_PROJECTS`, use
+`adhd-hub export` with the same Hub data directory after local verification.
+Keep the resulting archive at its original path until reconciliation finishes.
+The CLI exports a consistent SQLite copy and records the archive locally for
+the worker. An older, missing, or replaced archive blocks writes. If a
+fresh source revision is approved, the worker persists it at precheck and
+pauses before the first write until a newer export covers that snapshot.
+
+| Remote step or outcome | Durable transition | Operator action |
+| --- | --- | --- |
+| Precheck | Revalidates the approval, local snapshot, association, activity receipt, live forge account, and current source. | Investigate failures before continuing. |
+| Label, comment, close | Each mutation progresses from pending to durable intent to verified effect. | A known rate rejection uses bounded backoff. A longer wait requires an operator retry after the delay. |
+| Postcheck | Checks the final source again and records the result. | A completed operation leaves the Hub thread status unchanged. |
+| Interrupted | Any active intent remains in the journal. | Resume after the lease expires. The worker first reads back pending effects. |
+| Failed retryable | A probe or a known rejected request failed. | Retry the specific issue with the `operation_id` query parameter. |
+| Failed permanent | Permission, configuration, or a validation requirement failed. | Correct the cause before retrying. For verified partial effects, preview recovery instead. |
+| Needs review | The source changed, a recovery conflicts, or a dispatched write cannot be attributed. | An unresolved write can be probed again. A retry does not resend it. Inspect the forge and journal if the result stays unclear. |
+
+If an issue changed before any remote effect, review the updated issue and submit
+a single-issue preview with `"refresh_source":{"reason":"…"}` alongside the
+remote selection. This requires a new approval. The preview includes the new
+revision and protection flags. The worker archives the exact reviewed revision
+without replacing the original association or changing continuity. An existing
+or unresolved remote effect prevents re-approval this way.
+
+## Recover a verified remote change
+
+Preview `POST /api/backlog/plans/{plan_id}/items/{number}/reopen?preview_only=true`.
+The preview compares the current source with the last verified checkpoint.
+Depending on the journal, it can reopen the issue, remove the label this
+operation added, and post a fixed correction if it posted a migration comment.
+Submit without `preview_only`, then approve with the same remote confirmation
+fields plus the exact `expected_reopen_count` from the preview. The association,
+snapshots, comments already on the forge, and Hub progress are preserved.
+
+An unrelated source edit or an unresolved remote write can block automated
+recovery. Use the operation history and the source's forge history to review
+the conflict. A successful recovery projects `remote_recovered` on the plan.
+
+To restore a database backup, first stop the Hub workers and disable remote
+reconciliation. Hub and CLI restores also refuse replacement while a backlog
+worker is executing. Restored active operations become interrupted. After
+restoring, review the forge and journal before a fresh approval or explicit
+resume. A backup predating a request may lack evidence for that request.
+
+## Provider limits
+
+Providers can omit attribution events or ignore conditional issue writes.
+Reconciliation checks for unexpected changes before and after a request. If a
+lost response cannot be attributed to the approved forge account, including
+when attribution is missing, it records `needs_review`. Compatible events and
+permission fields vary across Gitea versions. Verification uses mock forge
+transports. The operator controls and recovery flows use REST in these stages.

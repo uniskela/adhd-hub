@@ -30,16 +30,22 @@ _MAX_COMMENTS = 2000
 _MAX_TIMELINE = 2000
 _JSON = json.JSONEncoder(ensure_ascii=True, allow_nan=False, sort_keys=True, separators=(",", ":"))
 _TIMELINE_EVENTS = {
+    "label",
     "labeled",
     "unlabeled",
+    "close",
     "closed",
+    "reopen",
     "reopened",
     "cross-referenced",
     "referenced",
     "renamed",
     "assigned",
     "unassigned",
+    "pin",
     "pinned",
+    "unpin",
+    "unpinned",
 }
 
 
@@ -57,6 +63,13 @@ class Snapshot(Contract):
     fetched_at: datetime
     api_host: str
     hub_version: str
+
+
+def has_capacity(snapshot: Snapshot, *, comments: int, timeline: int) -> bool:
+    return snapshot.complete and (
+        len(snapshot.comments) + comments <= _MAX_COMMENTS
+        and len(snapshot.timeline) + timeline <= _MAX_TIMELINE
+    )
 
 
 def init_snapshots(conn: Connection) -> None:
@@ -115,7 +128,7 @@ def _event_name(row: dict[str, Any]) -> str:
 
 
 def _read_rows(
-    reader: ForgeReader, number: int, resource: str, limit: int
+    reader: ForgeReader, number: int, resource: str, limit: int, *, strict: bool
 ) -> tuple[list[dict[str, Any]], bool]:
     gitea = reader.cfg.provider == ForgeProvider.gitea
     page_size = 50 if gitea else 100
@@ -132,7 +145,7 @@ def _read_rows(
             )
             payload = reader.json(response, list)
         except ScanReadError as exc:
-            if exc.code == "cancelled":
+            if strict or exc.code == "cancelled":
                 raise
             return rows, False
         except (RecursionError, ValueError):
@@ -178,7 +191,8 @@ def _snapshot_digest(fields: dict[str, Any]) -> str:
 
 
 def capture_snapshot(
-    reader: ForgeReader, scan: ScanSummary, number: int, expected_revision: str
+    reader: ForgeReader, scan: ScanSummary, number: int, expected_revision: str | None,
+    *, strict: bool = False,
 ) -> Snapshot:
     if type(number) is not int or not 0 < number < 2**63:
         raise ScanReadError("invalid_snapshot_source")
@@ -195,7 +209,7 @@ def capture_snapshot(
         raw_hash = _fingerprint(raw)
     except (TypeError, ValueError, RecursionError, OverflowError):
         raise ScanReadError("invalid_snapshot_source") from None
-    if issue.source_revision != expected_revision:
+    if expected_revision is not None and issue.source_revision != expected_revision:
         raise ScanReadError("source_changed")
 
     body = raw.get("body")
@@ -203,7 +217,7 @@ def capture_snapshot(
     if not complete:
         raw = {key: value for key, value in raw.items() if key != "body"}
 
-    comment_rows, comments_complete = _read_rows(reader, number, "comments", _MAX_COMMENTS)
+    comment_rows, comments_complete = _read_rows(reader, number, "comments", _MAX_COMMENTS, strict=strict)
     comments: dict[str, dict[str, Any]] = {}
     for row in comment_rows:
         remote_id = _remote_id(row.get("id"))
@@ -211,7 +225,7 @@ def capture_snapshot(
             comments_complete = False
         else:
             comments[remote_id] = row
-    timeline, timeline_complete = _read_rows(reader, number, "timeline", _MAX_TIMELINE)
+    timeline, timeline_complete = _read_rows(reader, number, "timeline", _MAX_TIMELINE, strict=strict)
     flags = set(issue.protection_flags)
     complete = (
         complete
@@ -225,7 +239,7 @@ def capture_snapshot(
         after_hash = _fingerprint(reader.issue(number))
         _, after_repository_id = reader.repository(scan.repository)
     except ScanReadError as exc:
-        if exc.code in {"cancelled", "repository_mismatch"}:
+        if strict or exc.code in {"cancelled", "repository_mismatch"}:
             raise
         complete = False
     except (TypeError, ValueError, RecursionError, OverflowError):
@@ -237,7 +251,7 @@ def capture_snapshot(
     trusted = trusted_authors(reader.cfg)
     if any(_login(row) not in trusted for row in comments.values()):
         flags.add(ProtectionFlag.external_participants)
-    if any(_event_name(row) == "pinned" for row in timeline):
+    if any(_event_name(row) in {"pin", "pinned"} for row in timeline):
         flags.add(ProtectionFlag.pinned)
     if any(_pr_event(row) for row in timeline):
         flags.add(ProtectionFlag.linked_pull_request)

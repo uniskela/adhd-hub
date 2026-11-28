@@ -17,19 +17,24 @@ from adhd_hub.backlog.local_apply import (
     verify_local,
 )
 from adhd_hub.backlog.models import ClusterDestination, Disposition, ExistingThread, NewThread
+from adhd_hub.backlog.reconciliation import REMOTE_STEPS, REOPEN_STEPS, RemoteReconciliation
 from adhd_hub.backlog.scanner import (
     ForgeReader,
     ScanReadError,
     digest,
 )
 from adhd_hub.backlog.snapshots import capture_snapshot, load_snapshot, save_snapshot
+from adhd_hub.backup import backlog_storage_guard
 from adhd_hub.models import PendingActionKind
 from adhd_hub.store import item_id
 
 log = logging.getLogger(__name__)
 LOCAL_STEPS = ("snapshot", "persist", "verify")
 FINISHED = {"succeeded", "skipped", "needs_review", "failed_permanent"}
-ACTION_KINDS = {PendingActionKind.backlog_plan_apply, PendingActionKind.backlog_detach}
+REMOTE_KINDS = {
+    PendingActionKind.backlog_remote_reconcile, PendingActionKind.backlog_remote_reopen,
+}
+ACTION_KINDS = {PendingActionKind.backlog_plan_apply, PendingActionKind.backlog_detach} | REMOTE_KINDS
 UNFINISHED = {"open", "blocked"}
 
 
@@ -67,6 +72,10 @@ def _target_fingerprint(thread):
 def _phase_steps(phase):
     if phase == "detach":
         return ("detach",)
+    if phase == "remote":
+        return REMOTE_STEPS
+    if phase == "reopen":
+        return REOPEN_STEPS
     return LOCAL_STEPS
 
 
@@ -75,6 +84,7 @@ class MigrationService:
         self.backlog = backlog
         self.hub = backlog.hub
         self.journal = Journal(self.hub.store)
+        self.remote = RemoteReconciliation(self)
 
     def _context(self, plan_id):
         plan = self.backlog.get_plan(plan_id)
@@ -208,22 +218,33 @@ class MigrationService:
             ),
         }
 
-    def preview(self, plan_id, phase):
-        if phase != "local":
+    def _manifest(self, plan_id, phase, numbers, refresh):
+        if phase == "remote":
+            return self.remote.manifest(plan_id, numbers, refresh=refresh.reason if refresh else None)
+        if phase != "local" or numbers or refresh:
             raise OperationError("unsupported_phase")
-        manifest = self.local_manifest(plan_id)
+        return self.local_manifest(plan_id)
+
+    def preview(self, plan_id, phase, numbers=(), refresh=None):
+        manifest = self._manifest(plan_id, phase, numbers, refresh)
         return {"schema_version": 1, "approval_hash": digest(manifest), **manifest}
 
-    def submit(self, plan_id, phase):
-        if phase != "local":
-            raise OperationError("unsupported_phase")
-        return {
-            "pending": True,
-            "action": self.journal.submit(
-                PendingActionKind.backlog_plan_apply,
-                self.local_manifest(plan_id),
-            ),
-        }
+    def submit(self, plan_id, phase, numbers=(), refresh=None):
+        kind = (
+            PendingActionKind.backlog_plan_apply if phase == "local"
+            else PendingActionKind.backlog_remote_reconcile
+        )
+        return {"pending": True, "action": self.journal.submit(
+            kind, self._manifest(plan_id, phase, numbers, refresh)
+        )}
+
+    def reopen(self, plan_id, number, preview_only):
+        manifest = self.remote.manifest(plan_id, [number], recovery=True)
+        if preview_only:
+            return {"schema_version": 1, "approval_hash": digest(manifest), **manifest}
+        return {"pending": True, "action": self.journal.submit(
+            PendingActionKind.backlog_remote_reopen, manifest,
+        )}
 
     def _detach_manifest(self, plan_id, number):
         plan = self.backlog.get_plan(plan_id)
@@ -258,12 +279,7 @@ class MigrationService:
 
     @staticmethod
     def _ensure_detachable(conn, plan_id, number):
-        if conn.execute(
-            """SELECT 1 FROM backlog_operations o JOIN backlog_operation_steps s ON s.operation_id=o.id
-               WHERE o.plan_id=? AND o.phase='remote' AND s.issue_number=?
-               AND s.step IN ('label','comment','close') AND s.attempts > 0""",
-            (plan_id, number),
-        ).fetchone():
+        if Journal.remote_effects(conn, plan_id, number):
             raise OperationError("remote_recovery_required")
 
     def detach(self, plan_id, number, preview_only):
@@ -277,7 +293,15 @@ class MigrationService:
 
     def approve(self, action, payload):
         manifest = action.payload["manifest"]
-        if payload is None or not payload.confirm_backlog_plan:
+        if action.kind in REMOTE_KINDS:
+            if payload is None or not payload.confirm_remote_changes:
+                raise OperationError("remote_confirmation_required")
+            if any(
+                getattr(payload, name) != manifest[name]
+                for name in ("expected_close_count", "expected_comment_count", "expected_reopen_count")
+            ):
+                raise OperationError("count_mismatch")
+        elif payload is None or not payload.confirm_backlog_plan:
             raise OperationError("backlog_confirmation_required")
         existing = self._approved_operation(action.id)
         if existing:
@@ -292,10 +316,16 @@ class MigrationService:
             current = self._detach_manifest(manifest["plan_id"], manifest["items"][0]["number"])
         else:
             try:
-                current = self.local_manifest(manifest["plan_id"])
+                current = (
+                    self.remote.manifest(
+                        manifest["plan_id"], [entry["number"] for entry in manifest["items"]],
+                        recovery=action.kind == PendingActionKind.backlog_remote_reopen,
+                        refresh=manifest.get("refresh_reason"),
+                    ) if action.kind in REMOTE_KINDS else self.local_manifest(manifest["plan_id"])
+                )
             except OperationError as exc:
                 existing = self._approved_operation(action.id)
-                if exc.code == "plan_locked" and existing:
+                if exc.code in {"plan_locked", "remote_already_approved"} and existing:
                     return self._approval_receipt(existing["id"], False)
                 raise
         if digest(current) != payload.approval_hash:
@@ -350,11 +380,16 @@ class MigrationService:
         self.journal.requeue(op["id"], number)
         return self._enqueue(op["id"])
 
+    @staticmethod
+    def client():
+        return httpx.Client(follow_redirects=False)
+
     def run(self, op_id, *, client=None):
-        if client is not None:
-            return self._run(op_id, client)
-        with httpx.Client(follow_redirects=False) as http:
-            return self._run(op_id, http)
+        with backlog_storage_guard(self.hub.settings.data_dir):
+            if client is not None:
+                return self._run(op_id, client)
+            with self.client() as http:
+                return self._run(op_id, http)
 
     def _run(self, op_id, client):
         owner = uuid4().hex
@@ -441,6 +476,10 @@ class MigrationService:
 
     def _execute_step(self, op, owner, plan, scan, item, source, entry, step, client):
         from adhd_hub.backlog.service import BacklogError
+
+        if op["phase"] in {"remote", "reopen"}:
+            self.remote.execute(op, owner, plan, scan, item, entry, step, client)
+            return
 
         op_id, number = op["id"], item.issue_number
 

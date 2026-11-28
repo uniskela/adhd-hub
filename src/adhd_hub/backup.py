@@ -5,8 +5,10 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import tempfile
 import zipfile
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -120,7 +122,24 @@ def _cipher_from_meta(passphrase: str, meta: dict[str, Any]) -> Fernet:
     raise ValueError("unsupported encrypted backup version")
 
 
-def export_data_dir(data_dir: Path, *, passphrase: str | None = None) -> bytes:
+@contextmanager
+def backlog_storage_guard(data_dir: Path, *, restore: bool = False):
+    """Fence file replacement from migration workers in every process using this data directory."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(data_dir / ".backlog-restore.sqlite3", timeout=0.5)) as conn:
+        try:
+            conn.execute("BEGIN EXCLUSIVE" if restore else "BEGIN")
+            conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+                raise ValueError("backlog_storage_busy") from None
+            raise
+        yield
+
+
+def export_data_dir(
+    data_dir: Path, *, passphrase: str | None = None, consistent_database: bool = False,
+) -> bytes:
     """Zip hub data (SQLite, wiki, forge/prefs) for migrate/restore.
 
     When passphrase is set, wraps the zip in a versioned Fernet envelope.
@@ -138,7 +157,17 @@ def export_data_dir(data_dir: Path, *, passphrase: str | None = None) -> bytes:
             if not path.exists():
                 continue
             if path.is_file():
-                zf.write(path, arcname=name)
+                if name == "hub.sqlite3" and consistent_database:
+                    with tempfile.TemporaryDirectory(prefix="adhd-hub-backup-") as tmp:
+                        copy = Path(tmp) / name
+                        with (
+                            closing(sqlite3.connect(path)) as source,
+                            closing(sqlite3.connect(copy)) as snapshot,
+                        ):
+                            source.backup(snapshot)
+                        zf.write(copy, arcname=name)
+                else:
+                    zf.write(path, arcname=name)
                 continue
             for file in path.rglob("*"):
                 if file.is_file():
