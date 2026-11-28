@@ -3,8 +3,11 @@ from __future__ import annotations
 import base64
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 
+from adhd_hub.auth import require_backlog_operator
+from adhd_hub.backlog.journal import OperationError
+from adhd_hub.backlog.local_apply import LocalApplyError
 from adhd_hub.backlog.models import (
     VERSION,
     AiRequest,
@@ -14,12 +17,16 @@ from adhd_hub.backlog.models import (
     DraftRequest,
     IssueKind,
     JobReceipt,
+    PhaseSelection,
     ScanPage,
     ScanReceipt,
     ScanRequest,
     ScanSummary,
 )
+from adhd_hub.backlog.scanner import ScanReadError
 from adhd_hub.backlog.service import BacklogError, BacklogService
+
+IssuePath = Annotated[int, Path(gt=0, lt=2**63)]
 
 
 def _call(operation, *args):
@@ -27,6 +34,11 @@ def _call(operation, *args):
         return operation(*args)
     except BacklogError as exc:
         raise HTTPException(exc.status, exc.code) from None
+    except (OperationError, LocalApplyError, ScanReadError) as exc:
+        status = 404 if exc.code == "operation_not_found" else 409
+        raise HTTPException(status, exc.code) from None
+    except KeyError:
+        raise HTTPException(404, "backlog_record_not_found") from None
 
 
 def _cursor(scan_id: str, number: int) -> str:
@@ -97,5 +109,48 @@ def build_backlog_router(backlog: BacklogService, auth_dep) -> APIRouter:
     @router.patch("/plans/{plan_id}", response_model=DraftPlan)
     def patch_plan(plan_id: str, request: DraftPatch):
         return _call(backlog.patch_plan, plan_id, request)
+
+    migration = backlog.migration
+
+    @router.post("/plans/{plan_id}/preview")
+    def preview(plan_id: str, payload: PhaseSelection):
+        return _call(migration.preview, plan_id, payload.phase)
+
+    @router.post("/plans/{plan_id}/submit")
+    def submit(plan_id: str, payload: PhaseSelection):
+        return _call(migration.submit, plan_id, payload.phase)
+
+    @router.get("/operations/{operation_id}")
+    def operation(operation_id: str):
+        return _call(migration.operation, operation_id)
+
+    @router.post("/operations/{operation_id}/cancel", status_code=202)
+    def cancel_operation(operation_id: str, request: Request):
+        require_backlog_operator(request, backlog.hub.settings)
+        return {"cancel_requested": _call(migration.journal.cancel, operation_id)}
+
+    @router.post("/operations/{operation_id}/resume", status_code=202)
+    def resume_operation(operation_id: str, request: Request):
+        require_backlog_operator(request, backlog.hub.settings)
+        return _call(migration.resume, operation_id)
+
+    @router.post("/plans/{plan_id}/items/{number}/retry", status_code=202)
+    def retry(plan_id: str, number: IssuePath, request: Request, operation_id: str | None = None):
+        require_backlog_operator(request, backlog.hub.settings)
+        return _call(migration.retry, plan_id, number, operation_id)
+
+    @router.post("/plans/{plan_id}/items/{number}/detach")
+    def detach(plan_id: str, number: IssuePath, preview_only: bool = False):
+        return _call(migration.detach, plan_id, number, preview_only)
+
+    @router.get("/snapshots/{snapshot_id}")
+    def snapshot(snapshot_id: str, include_comments: bool = False):
+        from adhd_hub.backlog.snapshots import load_snapshot
+
+        with backlog.hub.store._conn() as conn:
+            result = _call(load_snapshot, conn, snapshot_id)
+        if result is None:
+            raise HTTPException(404, "snapshot_not_found")
+        return result.model_dump(mode="json", exclude=set() if include_comments else {"comments"})
 
     return router

@@ -42,6 +42,12 @@ from adhd_hub.work_identity import (
 log = logging.getLogger(__name__)
 
 
+class RetainedExternalIdentityError(DuplicateExternalIdentityError):
+    def __init__(self, thread_id: str) -> None:
+        super().__init__("already_associated")
+        self.thread_id = thread_id
+
+
 def utcnow() -> datetime:
     return datetime.now(UTC)
 
@@ -361,6 +367,53 @@ class Store:
                 """
             )
 
+            self._init_source_authority_guards(conn)
+
+    @staticmethod
+    def _init_source_authority_guards(conn: sqlite3.Connection) -> None:
+        # SQLite enforces the invariant for both app writes and restored rows.
+        for event in ("INSERT", "UPDATE"):
+            primary_event = (
+                event if event == "INSERT" else "UPDATE OF external_provider, external_host, "
+                "external_owner, external_repo, external_issue_number"
+            )
+            link_event = (
+                event if event == "INSERT" else "UPDATE OF role, thread_id, provider, "
+                "host, owner, repo, issue_number, removed_at"
+            )
+            conn.execute(
+                f"""
+                CREATE TRIGGER IF NOT EXISTS threads_primary_excludes_retained_{event.lower()}
+                BEFORE {primary_event} ON threads
+                WHEN NEW.external_issue_number IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM thread_source_links
+                    WHERE provider = NEW.external_provider AND host = NEW.external_host
+                      AND owner = NEW.external_owner AND repo = NEW.external_repo
+                      AND issue_number = NEW.external_issue_number AND removed_at IS NULL
+                      AND (role IN ('migrated', 'consolidated') OR thread_id = NEW.id)
+                )
+                BEGIN
+                    SELECT RAISE(ABORT, 'primary conflicts with source link');
+                END
+                """
+            )
+            conn.execute(
+                f"""
+                CREATE TRIGGER IF NOT EXISTS retained_excludes_threads_primary_{event.lower()}
+                BEFORE {link_event} ON thread_source_links
+                WHEN NEW.removed_at IS NULL AND EXISTS (
+                    SELECT 1 FROM threads
+                    WHERE external_provider = NEW.provider AND external_host = NEW.host
+                      AND external_owner = NEW.owner AND external_repo = NEW.repo
+                      AND external_issue_number = NEW.issue_number
+                      AND (NEW.role IN ('migrated', 'consolidated') OR id = NEW.thread_id)
+                )
+                BEGIN
+                    SELECT RAISE(ABORT, 'source link conflicts with primary');
+                END
+                """
+            )
+
     def _row_thread(self, row: sqlite3.Row) -> Thread:
         keys = set(row.keys())
         next_raw = row["next_steps"] if "next_steps" in keys else None
@@ -449,7 +502,9 @@ class Store:
             ),
         )
 
-    def upsert_thread(self, payload: ThreadUpsert) -> Thread:
+    def upsert_thread(
+        self, payload: ThreadUpsert, *, external_identity: ExternalIdentity | None = None
+    ) -> Thread:
         now = utcnow()
         tid = payload.id or item_id(
             payload.summary,
@@ -583,6 +638,8 @@ class Store:
                         payload.work_source.value if payload.work_source else None,
                     ),
                 )
+            if external_identity is not None:
+                return self._attach_external_identity(conn, tid, external_identity)
             row = conn.execute("SELECT * FROM threads WHERE id = ?", (tid,)).fetchone()
         assert row is not None
         return self._row_thread(row)
@@ -1038,45 +1095,49 @@ class Store:
 
     def append_activity_event(self, event: Any) -> Any | None:
         """Insert an activity event. Returns None when idempotency_key already exists."""
+        with self._conn() as conn:
+            return self._append_activity_event(conn, event)
+
+    @staticmethod
+    def _append_activity_event(conn: sqlite3.Connection, event: Any) -> Any | None:
         from adhd_hub.events import ActivityEvent
 
         if not isinstance(event, ActivityEvent):
             raise TypeError("event must be ActivityEvent")
         meta_json = json.dumps(event.metadata or {}, ensure_ascii=False, sort_keys=True)
-        with self._conn() as conn:
-            if event.idempotency_key:
-                existing = conn.execute(
-                    "SELECT id FROM activity_events WHERE idempotency_key = ?",
-                    (event.idempotency_key,),
-                ).fetchone()
-                if existing:
-                    return None
-            try:
-                conn.execute(
-                    """
-                    INSERT INTO activity_events(
-                        id, schema_version, event_type, created_at,
-                        project_slug, work_id, thread_id, actor, source,
-                        idempotency_key, metadata
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        event.id,
-                        int(event.schema_version),
-                        event.event_type,
-                        event.created_at,
-                        event.project_slug,
-                        event.work_id,
-                        event.thread_id,
-                        event.actor,
-                        event.source,
-                        event.idempotency_key,
-                        meta_json,
-                    ),
-                )
-            except sqlite3.IntegrityError:
-                # Race on unique idempotency_key.
+        if event.idempotency_key:
+            existing = conn.execute(
+                "SELECT id FROM activity_events WHERE idempotency_key = ?",
+                (event.idempotency_key,),
+            ).fetchone()
+            if existing:
                 return None
+        try:
+            conn.execute(
+                """
+                INSERT INTO activity_events(
+                    id, schema_version, event_type, created_at,
+                    project_slug, work_id, thread_id, actor, source,
+                    idempotency_key, metadata
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event.id,
+                    int(event.schema_version),
+                    event.event_type,
+                    event.created_at,
+                    event.project_slug,
+                    event.work_id,
+                    event.thread_id,
+                    event.actor,
+                    event.source,
+                    event.idempotency_key,
+                    meta_json,
+                ),
+            )
+        except sqlite3.IntegrityError:
+            # Race on unique idempotency_key.
+            return None
         return event
 
     def get_activity_event(self, event_id: str) -> Any | None:
@@ -1202,6 +1263,54 @@ class Store:
             ).fetchall()
         return {row["key"]: row["value"] for row in rows}
 
+    @staticmethod
+    def _retained_source_thread_id(
+        conn: sqlite3.Connection, identity: ExternalIdentity
+    ) -> str | None:
+        row = conn.execute(
+            """
+            SELECT thread_id FROM thread_source_links
+            WHERE provider = ? AND host = ? AND owner = ? AND repo = ? AND issue_number = ?
+              AND role IN ('migrated', 'consolidated') AND removed_at IS NULL
+            """,
+            (identity.provider.value, identity.host, identity.owner, identity.repo, identity.number),
+        ).fetchone()
+        return row["thread_id"] if row else None
+
+    def retained_source_thread_id(self, identity: ExternalIdentity) -> str | None:
+        with self._conn() as conn:
+            return self._retained_source_thread_id(conn, identity)
+
+    def set_legacy_forge_mapping(
+        self, thread_id: str, identity: ExternalIdentity
+    ) -> bool:
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if self._retained_source_thread_id(conn, identity):
+                return False
+            current = self._primary_for_identity(conn, identity)
+            if current and current["id"] != thread_id:
+                return False
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES(?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (f"forge_issue:{thread_id}", str(identity.number)),
+            )
+        return True
+
+    @staticmethod
+    def _primary_for_identity(
+        conn: sqlite3.Connection, identity: ExternalIdentity
+    ) -> sqlite3.Row | None:
+        return conn.execute(
+            """
+            SELECT * FROM threads
+            WHERE external_provider = ? AND external_host = ? AND external_owner = ?
+              AND external_repo = ? AND external_issue_number = ?
+            """,
+            (identity.provider.value, identity.host, identity.owner, identity.repo, identity.number),
+        ).fetchone()
+
     def get_thread_by_external_identity(
         self,
         provider: WorkSource | str,
@@ -1212,23 +1321,7 @@ class Store:
     ) -> Thread | None:
         identity = normalize_external_identity(provider, host, owner, repo, number)
         with self._conn() as conn:
-            row = conn.execute(
-                """
-                SELECT * FROM threads
-                WHERE external_provider = ?
-                  AND external_host = ?
-                  AND external_owner = ?
-                  AND external_repo = ?
-                  AND external_issue_number = ?
-                """,
-                (
-                    identity.provider.value,
-                    identity.host,
-                    identity.owner,
-                    identity.repo,
-                    identity.number,
-                ),
-            ).fetchone()
+            row = self._primary_for_identity(conn, identity)
         return self._row_thread(row) if row else None
 
     def attach_external_identity(
@@ -1247,20 +1340,39 @@ class Store:
             identity.repo,
             identity.number,
         )
-        existing = self.get_thread_by_external_identity(
-            identity.provider,
-            identity.host,
-            identity.owner,
-            identity.repo,
-            identity.number,
-        )
-        if existing and existing.id != thread_id:
-            raise DuplicateExternalIdentityError(
-                f"external identity already linked to thread {existing.id}"
-            )
         current = self.get_thread(thread_id)
         if not current:
             raise KeyError("thread_not_found")
+        if current.merged_into:
+            raise DuplicateExternalIdentityError("merged_thread_read_only: use the merge target")
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            return self._attach_external_identity(
+                conn, thread_id, identity, dual_write_meta=dual_write_meta,
+                external_issue_state=external_issue_state,
+            )
+
+    def _attach_external_identity(
+        self,
+        conn: sqlite3.Connection,
+        thread_id: str,
+        identity: ExternalIdentity,
+        *,
+        dual_write_meta: bool = True,
+        external_issue_state: ExternalIssueState | None = None,
+    ) -> Thread:
+        retained = self._retained_source_thread_id(conn, identity)
+        if retained:
+            raise RetainedExternalIdentityError(retained)
+        existing = self._primary_for_identity(conn, identity)
+        if existing and existing["id"] != thread_id:
+            raise DuplicateExternalIdentityError(
+                f"external identity already linked to thread {existing['id']}"
+            )
+        row = conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
+        if not row:
+            raise KeyError("thread_not_found")
+        current = self._row_thread(row)
         if current.merged_into:
             raise DuplicateExternalIdentityError("merged_thread_read_only: use the merge target")
         if thread_has_external_identity(current):
@@ -1276,48 +1388,47 @@ class Store:
                     f"thread {thread_id} already linked to a different external identity"
                 )
         now = utcnow().isoformat()
-        with self._conn() as conn:
-            try:
-                changed = conn.execute(
-                    """
-                    UPDATE threads SET
-                        work_source = ?,
-                        external_provider = ?,
-                        external_host = ?,
-                        external_owner = ?,
-                        external_repo = ?,
-                        external_issue_number = ?,
-                        external_issue_state = COALESCE(?, external_issue_state),
-                        updated_at = ?
-                    WHERE id = ? AND merged_into IS NULL
-                    """,
-                    (
-                        identity.provider.value,
-                        identity.provider.value,
-                        identity.host,
-                        identity.owner,
-                        identity.repo,
-                        identity.number,
-                        external_issue_state.value if external_issue_state else None,
-                        now,
-                        thread_id,
-                    ),
-                ).rowcount
-                if not changed:
-                    raise DuplicateExternalIdentityError(
-                        "merged_thread_read_only: review the source issue separately"
-                    )
-            except sqlite3.IntegrityError as exc:
+        try:
+            changed = conn.execute(
+                """
+                UPDATE threads SET
+                    work_source = ?,
+                    external_provider = ?,
+                    external_host = ?,
+                    external_owner = ?,
+                    external_repo = ?,
+                    external_issue_number = ?,
+                    external_issue_state = COALESCE(?, external_issue_state),
+                    updated_at = ?
+                WHERE id = ? AND merged_into IS NULL
+                """,
+                (
+                    identity.provider.value,
+                    identity.provider.value,
+                    identity.host,
+                    identity.owner,
+                    identity.repo,
+                    identity.number,
+                    external_issue_state.value if external_issue_state else None,
+                    now,
+                    thread_id,
+                ),
+            ).rowcount
+            if not changed:
                 raise DuplicateExternalIdentityError(
-                    "external identity already linked to another thread"
-                ) from exc
-            if dual_write_meta:
-                conn.execute(
-                    "INSERT INTO meta(key, value) VALUES(?, ?) "
-                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    (f"forge_issue:{thread_id}", str(identity.number)),
+                    "merged_thread_read_only: review the source issue separately"
                 )
-            out = conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
+        except sqlite3.IntegrityError as exc:
+            raise DuplicateExternalIdentityError(
+                "external identity already linked to another thread"
+            ) from exc
+        if dual_write_meta:
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES(?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (f"forge_issue:{thread_id}", str(identity.number)),
+            )
+        out = conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
         assert out is not None
         return self._row_thread(out)
 
@@ -1338,102 +1449,58 @@ class Store:
             identity.repo,
             identity.number,
         )
-        existing = self.get_thread_by_external_identity(
-            identity.provider,
-            identity.host,
-            identity.owner,
-            identity.repo,
-            identity.number,
-        )
-        if existing:
-            return existing, False
-
         now = utcnow().isoformat()
         tid = item_id(
             summary,
             f"{identity.provider.value}:{identity.host}/{identity.owner}/{identity.repo}#{identity.number}",
         )
         with self._conn() as conn:
-            found = conn.execute(
+            conn.execute("BEGIN IMMEDIATE")
+            retained = self._retained_source_thread_id(conn, identity)
+            if retained:
+                raise RetainedExternalIdentityError(retained)
+            found = self._primary_for_identity(conn, identity)
+            if found:
+                return self._row_thread(found), False
+            conn.execute(
                 """
-                SELECT * FROM threads
-                WHERE external_provider = ?
-                  AND external_host = ?
-                  AND external_owner = ?
-                  AND external_repo = ?
-                  AND external_issue_number = ?
+                INSERT INTO threads(
+                    id, summary, status, energy, source_tool, workspace_path,
+                    project_slug, chat_ref, transcript_ref, origin,
+                    created_at, updated_at, last_reminded_at,
+                    goal, focus, next_steps, blocked_reason, resume_step,
+                    work_source, external_provider, external_host, external_owner,
+                    external_repo, external_issue_number, external_issue_state
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    tid,
+                    summary[:500],
+                    ThreadStatus.open.value,
+                    EnergyLevel.unknown.value,
+                    source_tool,
+                    None,
+                    project_slug,
+                    None,
+                    None,
+                    "forge-import",
+                    now,
+                    now,
+                    None,
+                    None,
+                    None,
+                    "[]",
+                    None,
+                    None,
+                    identity.provider.value,
                     identity.provider.value,
                     identity.host,
                     identity.owner,
                     identity.repo,
                     identity.number,
+                    external_issue_state.value if external_issue_state else None,
                 ),
-            ).fetchone()
-            if found:
-                return self._row_thread(found), False
-            try:
-                conn.execute(
-                    """
-                    INSERT INTO threads(
-                        id, summary, status, energy, source_tool, workspace_path,
-                        project_slug, chat_ref, transcript_ref, origin,
-                        created_at, updated_at, last_reminded_at,
-                        goal, focus, next_steps, blocked_reason, resume_step,
-                        work_source, external_provider, external_host, external_owner,
-                        external_repo, external_issue_number, external_issue_state
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        tid,
-                        summary[:500],
-                        ThreadStatus.open.value,
-                        EnergyLevel.unknown.value,
-                        source_tool,
-                        None,
-                        project_slug,
-                        None,
-                        None,
-                        "forge-import",
-                        now,
-                        now,
-                        None,
-                        None,
-                        None,
-                        "[]",
-                        None,
-                        None,
-                        identity.provider.value,
-                        identity.provider.value,
-                        identity.host,
-                        identity.owner,
-                        identity.repo,
-                        identity.number,
-                        external_issue_state.value if external_issue_state else None,
-                    ),
-                )
-            except sqlite3.IntegrityError:
-                found = conn.execute(
-                    """
-                    SELECT * FROM threads
-                    WHERE external_provider = ?
-                      AND external_host = ?
-                      AND external_owner = ?
-                      AND external_repo = ?
-                      AND external_issue_number = ?
-                    """,
-                    (
-                        identity.provider.value,
-                        identity.host,
-                        identity.owner,
-                        identity.repo,
-                        identity.number,
-                    ),
-                ).fetchone()
-                if found:
-                    return self._row_thread(found), False
-                raise
+            )
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES(?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -1442,6 +1509,18 @@ class Store:
             row = conn.execute("SELECT * FROM threads WHERE id = ?", (tid,)).fetchone()
         assert row is not None
         return self._row_thread(row), True
+
+    @staticmethod
+    def primary_matches(thread: Thread, expected: Thread | None = None) -> bool:
+        if not thread_has_external_identity(thread):
+            return False
+        fields = (
+            "external_provider", "external_host", "external_owner", "external_repo",
+            "external_issue_number",
+        )
+        return expected is None or all(
+            getattr(thread, field) == getattr(expected, field) for field in fields
+        )
 
     def apply_external_projection(
         self,
@@ -1452,28 +1531,27 @@ class Store:
         external_updated_at: str,
         external_fingerprint: str,
         external_labels: list[str] | tuple[str, ...] | None = None,
+        expected_primary: Thread | None = None,
     ) -> dict[str, Any]:
         """Update repo-owned projection only; never Hub continuity fields."""
-        current = self.get_thread(thread_id)
-        if not current:
-            raise KeyError("thread_not_found")
-        if current.external_fingerprint == external_fingerprint:
-            # Fingerprint match: still refresh forge wall-clock when the API stamp moved
-            # (or backfill null) so My Work can show real issue times after a sync.
-            if (
-                external_updated_at
-                and str(external_updated_at).strip()
-                and str(external_updated_at).strip() != (current.external_updated_at or "")
-            ):
-                with self._conn() as conn:
-                    conn.execute(
-                        "UPDATE threads SET external_updated_at = ? WHERE id = ?",
-                        (str(external_updated_at).strip(), thread_id),
-                    )
-            return {"applied": False, "reason": "fingerprint_match", "thread_id": thread_id}
         labels_json = json.dumps(list(external_labels or []))
         now = utcnow().isoformat()
         with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
+            if not row:
+                raise KeyError("thread_not_found")
+            current = self._row_thread(row)
+            if not self.primary_matches(current, expected_primary):
+                return {"applied": False, "reason": "source_authority_changed", "thread_id": thread_id}
+            if current.external_fingerprint == external_fingerprint:
+                # Refresh the forge wall-clock even when content has not changed.
+                stamp = str(external_updated_at or "").strip()
+                if stamp and stamp != current.external_updated_at:
+                    conn.execute(
+                        "UPDATE threads SET external_updated_at = ? WHERE id = ?", (stamp, thread_id)
+                    )
+                return {"applied": False, "reason": "fingerprint_match", "thread_id": thread_id}
             conn.execute(
                 """
                 UPDATE threads SET
@@ -1510,11 +1588,9 @@ class Store:
         title_derived: bool | None = None,
         changes: dict[str, Any] | None = None,
         external_updated_at: str | None = None,
+        expected_primary: Thread | None = None,
     ) -> Thread:
         """Atomically apply allowlisted source fields and save the three-way base."""
-        current = self.get_thread(thread_id)
-        if not current:
-            raise KeyError("thread_not_found")
         changes = changes or {}
         allowed = {"summary", "goal", "focus", "next_steps", "blocked_reason", "resume_step"}
         unknown = set(changes) - allowed
@@ -1552,33 +1628,48 @@ class Store:
         args.append(utcnow().isoformat())
         args.append(thread_id)
         with self._conn() as conn:
-            conn.execute(
-                f"UPDATE threads SET {', '.join(assignments)} WHERE id = ?",
-                args,
-            )
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
+            if not row:
+                raise KeyError("thread_not_found")
+            current = self._row_thread(row)
+            if not self.primary_matches(current, expected_primary):
+                return current
+            conn.execute(f"UPDATE threads SET {', '.join(assignments)} WHERE id = ?", args)
             row = conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
         assert row is not None
         return self._row_thread(row)
 
-    def mark_forge_source_unavailable(self, thread_id: str) -> Thread:
-        return self.set_forge_source_state(thread_id, "unavailable")
+    def mark_forge_source_unavailable(
+        self, thread_id: str, *, expected_primary: Thread | None = None
+    ) -> Thread:
+        return self.set_forge_source_state(
+            thread_id, "unavailable", expected_primary=expected_primary
+        )
 
     def set_forge_source_state(
-        self, thread_id: str, state: str, *, conflicts: dict[str, Any] | None = None
+        self, thread_id: str, state: str, *, conflicts: dict[str, Any] | None = None,
+        expected_primary: Thread | None = None,
     ) -> Thread:
         with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
+            if not row:
+                raise KeyError("thread_not_found")
+            current = self._row_thread(row)
+            if not self.primary_matches(current, expected_primary):
+                return current
             conn.execute(
                 "UPDATE threads SET source_sync_state = ?, source_conflicts = ? WHERE id = ?",
                 (state, json.dumps(conflicts or {}, sort_keys=True), thread_id),
             )
-            row = conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
-        if not row:
-            raise KeyError("thread_not_found")
-        return self._row_thread(row)
+            updated = conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
+        return self._row_thread(updated)
 
     def migrate_forge_source_metadata(self) -> int:
         """Add refresh eligibility only where a stable external identity already exists."""
         with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute(
                 """
                 SELECT id, external_provider, external_host, external_owner,
@@ -1832,7 +1923,7 @@ class Store:
 
         threads = []
         projects = []
-        legacy_links = []
+        source_links = []
         for tid in (source_id, target_id):
             row = conn.execute("SELECT * FROM threads WHERE id = ?", (tid,)).fetchone()
             if not row:
@@ -1843,16 +1934,21 @@ class Store:
                 "SELECT * FROM projects WHERE slug = ?", (thread.project_slug,)
             ).fetchone()
             projects.append(self._row_project(project_row) if project_row else None)
-            legacy_links.append(
+            source_links.append(
                 bool(
                     conn.execute(
-                        "SELECT value FROM meta WHERE key = ?", (f"forge_issue:{tid}",)
+                        """
+                        SELECT 1 FROM meta WHERE key = ?
+                        UNION ALL
+                        SELECT 1 FROM thread_source_links WHERE thread_id = ?
+                          AND role IN ('migrated', 'consolidated') AND removed_at IS NULL
+                        LIMIT 1
+                        """,
+                        (f"forge_issue:{tid}", tid),
                     ).fetchone()
                 )
             )
-        reason = merge_blocked_reason(*threads, *projects)
-        if any(legacy_links):
-            reason = "forge_authoritative"
+        reason = merge_blocked_reason(*threads, *projects, has_source_links=any(source_links))
         return {
             "source": threads[0].model_dump(mode="json"),
             "target": threads[1].model_dump(mode="json"),

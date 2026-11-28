@@ -8,7 +8,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from dotenv import dotenv_values
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from adhd_hub.data_dir import apply_container_data_dir
@@ -113,6 +113,7 @@ class Settings(BaseSettings):
 
     # Read-only Forge Backlog Manager. Project AI policy is opt-in at startup.
     backlog_enabled: bool = False
+    backlog_operator_key: SecretStr | None = None
     backlog_ai_projects: list[str] = Field(default_factory=list)
     backlog_ai_private_projects: list[str] = Field(default_factory=list)
 

@@ -2769,6 +2769,8 @@ class HubService:
                 return self.backlog.run_scan(job)
             if kind == "backlog_ai":
                 return self.backlog.run_ai(job)
+            if kind == "backlog_operation":
+                return self.backlog.migration.run(payload["operation_id"])
         raise ValueError(f"unknown forge job kind: {kind}")
 
     def enqueue_forge_job(

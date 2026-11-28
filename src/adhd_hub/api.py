@@ -458,7 +458,16 @@ def build_router(service: HubService, auth_dep) -> APIRouter:
         return service.list_pending_actions()
 
     @router.post("/pending-actions/{action_id}/approve", dependencies=[Depends(auth_dep)])
-    def approve_pending(action_id: str, payload: PendingActionApproval | None = None):
+    def approve_pending(action_id: str, request: Request, payload: PendingActionApproval | None = None):
+        if service.backlog is not None:
+            from adhd_hub.auth import require_backlog_operator
+            from adhd_hub.backlog.api import _call
+            from adhd_hub.backlog.migration import ACTION_KINDS
+
+            action = service.store.get_pending_action(action_id)
+            if action and action.kind in ACTION_KINDS:
+                require_backlog_operator(request, service.settings)
+                return _call(service.backlog.migration.approve, action, payload)
         try:
             return service.approve_pending_action(
                 action_id,
@@ -479,6 +488,13 @@ def build_router(service: HubService, auth_dep) -> APIRouter:
             return service.reject_pending_action(action_id)
         except KeyError:
             raise HTTPException(404, "Pending action not found") from None
+
+    if service.backlog is not None:
+        @router.get("/threads/{thread_id}/sources", dependencies=[Depends(auth_dep)])
+        def get_thread_sources(thread_id: str):
+            from adhd_hub.backlog.api import _call
+
+            return _call(service.backlog.migration.sources, thread_id)
 
     @router.post("/threads", dependencies=[Depends(auth_dep)])
     def upsert_thread(payload: ThreadUpsert):

@@ -177,6 +177,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from adhd_hub.backlog.api import build_backlog_router
 
         service.backlog.storage.interrupt_scans()
+        service.backlog.migration.journal.interrupt_expired(startup=True)
         app.include_router(build_backlog_router(service.backlog, auth_dep), prefix="/api")
     app.include_router(build_ui_router())
     app.add_middleware(

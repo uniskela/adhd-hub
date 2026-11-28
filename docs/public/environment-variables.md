@@ -151,6 +151,7 @@ See [Forge issue inbox](forge-issue-inbox.md#preview-an-issue-backlog).
 | Variable | Default | Type | Purpose |
 | --- | --- | --- | --- |
 | `ADHD_HUB_BACKLOG_ENABLED` | `false` | boolean | Enable the backlog REST preview and its AI settings toggle. |
+| `ADHD_HUB_BACKLOG_OPERATOR_KEY` | unset | secret string | Separate operator approval key of at least 32 characters. Required with an interactive session to approve, cancel, resume, or retry backlog operations. Leave unset to disable those actions. |
 | `ADHD_HUB_BACKLOG_AI_PROJECTS` | `[]` | JSON array of project slugs | Projects that may request AI suggestions. The provider and **Backlog suggestions** also need to be enabled in Settings. |
 | `ADHD_HUB_BACKLOG_AI_PRIVATE_PROJECTS` | `[]` | JSON array of project slugs | Additional consent to send issue excerpts from private repositories. A project must appear in both lists. |
 
