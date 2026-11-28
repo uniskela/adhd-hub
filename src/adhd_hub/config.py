@@ -111,13 +111,18 @@ class Settings(BaseSettings):
     ai_model: str = "llama3.2"
     ai_timeout_seconds: float = Field(default=15.0, gt=0, le=30, allow_inf_nan=False)
 
-    # Read-only Forge Backlog Manager. Project AI policy is opt-in at startup.
+    # Forge Backlog Manager. AI and forge writes each require project opt-in.
     backlog_enabled: bool = False
     backlog_operator_key: SecretStr | None = None
+    backlog_remote_projects: list[str] = Field(default_factory=list)
+    backlog_require_backup_projects: list[str] = Field(default_factory=list)
     backlog_ai_projects: list[str] = Field(default_factory=list)
     backlog_ai_private_projects: list[str] = Field(default_factory=list)
 
-    @field_validator("backlog_ai_projects", "backlog_ai_private_projects", mode="before")
+    @field_validator(
+        "backlog_ai_projects", "backlog_ai_private_projects", "backlog_remote_projects",
+        "backlog_require_backup_projects", mode="before",
+    )
     @classmethod
     def parse_backlog_projects(cls, value):
         return json.loads(value) if isinstance(value, str) else value

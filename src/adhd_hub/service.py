@@ -2900,21 +2900,24 @@ class HubService:
         }
 
     def export_backup(self, *, passphrase: str | None = None) -> bytes:
-        from adhd_hub.backup import export_data_dir
+        from adhd_hub.backup import backlog_storage_guard, export_data_dir
 
-        return export_data_dir(self.settings.data_dir, passphrase=passphrase)
+        with backlog_storage_guard(self.settings.data_dir):
+            return export_data_dir(self.settings.data_dir, passphrase=passphrase, consistent_database=True)
 
     def import_backup(
         self, archive: bytes, *, replace: bool = True, passphrase: str | None = None
     ) -> dict:
-        from adhd_hub.backup import import_data_dir
+        from adhd_hub.backup import backlog_storage_guard, import_data_dir
 
-        result = import_data_dir(
-            self.settings.data_dir, archive, replace=replace, passphrase=passphrase
-        )
-        # Re-open store against restored sqlite
-        self.store = Store(self.settings.db_path)
-        self.wiki = Wiki(self.settings.wiki_dir, timezone=self.prefs().timezone)
+        with backlog_storage_guard(self.settings.data_dir, restore=True):
+            result = import_data_dir(
+                self.settings.data_dir, archive, replace=replace, passphrase=passphrase
+            )
+            self.store = Store(self.settings.db_path)
+            if self.backlog is not None and "hub.sqlite3" in result["restored"]:
+                self.backlog.migration.journal.interrupt_expired(restored=True)
+            self.wiki = Wiki(self.settings.wiki_dir, timezone=self.prefs().timezone)
         # Sessions are outside the backup zip — revoke so cookies cannot outlive a restore.
         try:
             from adhd_hub.sessions import BrowserSessions

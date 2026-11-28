@@ -1,0 +1,44 @@
+"""Evidence for the optional local CLI backup gate."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
+
+from adhd_hub.backlog.journal import OperationError
+
+_KEY = "backlog_last_durable_export"
+
+
+def _signature(path):
+    info = path.stat()
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+
+
+def record_export(db_path, archive, cutoff):
+    artifact = archive.resolve(strict=True)
+    receipt = {"path": str(artifact), "signature": _signature(artifact), "cutoff": cutoff}
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute(
+            """INSERT INTO meta (key,value) VALUES (?,?)
+               ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+            (_KEY, json.dumps(receipt)),
+        )
+
+
+def require_export(conn, verified_at):
+    row = conn.execute("SELECT value FROM meta WHERE key=?", (_KEY,)).fetchone()
+    if row:
+        try:
+            receipt = json.loads(row["value"])
+            if (
+                datetime.fromisoformat(receipt["cutoff"]) > datetime.fromisoformat(verified_at)
+                and _signature(Path(receipt["path"])) == receipt["signature"]
+            ):
+                return
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+    raise OperationError("backlog_backup_required", status="failed_permanent")

@@ -89,6 +89,7 @@ _ALLOWED_META_KEYS = frozenset(
         "operation_id",
         "plan_id",
         "issue_number",
+        "step",
         "disposition",
         "role",
         "reconcile_count",

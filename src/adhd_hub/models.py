@@ -323,6 +323,8 @@ class PendingActionKind(StrEnum):
     merge_threads = "merge_threads"
     backlog_plan_apply = "backlog_plan_apply"
     backlog_detach = "backlog_detach"
+    backlog_remote_reconcile = "backlog_remote_reconcile"
+    backlog_remote_reopen = "backlog_remote_reopen"
 
 
 class PendingActionStatus(StrEnum):
@@ -375,6 +377,10 @@ class ThreadMergeRequest(BaseModel):
 class PendingActionApproval(BaseModel):
     confirm_merge: StrictBool = False
     confirm_backlog_plan: StrictBool = False
+    confirm_remote_changes: StrictBool = False
+    expected_close_count: int | None = Field(default=None, strict=True, ge=0, le=25)
+    expected_comment_count: int | None = Field(default=None, strict=True, ge=0, le=25)
+    expected_reopen_count: int = Field(default=0, strict=True, ge=0, le=25)
     approval_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 

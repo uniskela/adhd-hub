@@ -83,12 +83,14 @@ class Journal:
             raise OperationError("plan_stale")
 
     @staticmethod
-    def _event(conn, kind, operation, suffix="", number=None, *, thread_id=None):
+    def _event(conn, kind, operation, suffix="", number=None, *, thread_id=None, step=None):
         from adhd_hub.backlog.migration_events import record_event
 
         metadata = {"operation_id": operation["id"]}
         if number is not None:
             metadata["issue_number"] = number
+        if step is not None:
+            metadata["step"] = step
         return record_event(
             conn,
             f"backlog.{kind}",
@@ -120,6 +122,35 @@ class Journal:
             ).fetchone()
             return self.store._row_pending(row).model_dump(mode="json")
 
+    @staticmethod
+    def prior_remote_item(conn, plan_id, number, phase):
+        return conn.execute(
+            """SELECT o.id, o.status FROM backlog_operations o
+               JOIN backlog_operation_steps s ON s.operation_id=o.id
+               WHERE o.plan_id=? AND o.phase=? AND s.issue_number=? AND s.step='precheck'
+               ORDER BY o.rowid DESC LIMIT 1""",
+            (plan_id, phase, number),
+        ).fetchone()
+
+    @staticmethod
+    def remote_effects(conn, plan_id, number):
+        return conn.execute(
+            """SELECT 1 FROM backlog_operations o
+               JOIN backlog_operation_steps s ON s.operation_id=o.id
+               WHERE o.plan_id=? AND o.phase='remote' AND s.issue_number=?
+                 AND (json_extract(s.result,'$.mutated')=1
+                      OR json_extract(s.result,'$.delivery') IN ('in_flight','acknowledged'))""",
+            (plan_id, number),
+        ).fetchone() is not None
+
+    def remote_predecessor(self, conn, plan_id, number, phase, *, replace=False):
+        prior = self.prior_remote_item(conn, plan_id, number, phase)
+        if prior is None:
+            return None
+        if not replace or prior["status"] in ACTIVE or self.remote_effects(conn, plan_id, number):
+            raise OperationError("remote_already_approved")
+        return prior["id"]
+
     def approve(self, action_id: str, approval_hash: str, target_key: str, steps: tuple[str, ...]):
         with self.write() as conn:
             row = conn.execute(
@@ -142,6 +173,14 @@ class Journal:
             if action.status != "pending":
                 raise OperationError("action_resolved")
             self.verify_plan(conn, manifest)
+            if manifest["phase"] in {"remote", "reopen"}:
+                for item in manifest["items"]:
+                    previous = self.remote_predecessor(
+                        conn, manifest["plan_id"], item["number"], manifest["phase"],
+                        replace=bool(manifest.get("refresh_reason")),
+                    )
+                    if previous != item.get("supersedes"):
+                        raise OperationError("plan_stale")
             op_id = uuid4().hex
             try:
                 conn.execute(
@@ -220,7 +259,7 @@ class Journal:
         with self.store._conn() as conn:
             row = conn.execute(
                 """SELECT phase,status FROM backlog_operations WHERE plan_id=?
-                   AND phase IN ('local','remote') ORDER BY created_at DESC LIMIT 1""",
+                   AND phase IN ('local','remote','reopen') ORDER BY rowid DESC LIMIT 1""",
                 (plan.plan_id,),
             ).fetchone()
             if not row:
@@ -231,22 +270,32 @@ class Journal:
                     (plan.plan_id, plan.version),
                 ).fetchone()
                 return "awaiting_local_approval" if pending else "draft"
+            pending = conn.execute(
+                """SELECT 1 FROM pending_actions WHERE kind IN ('backlog_remote_reconcile','backlog_remote_reopen')
+                   AND status='pending' AND json_extract(payload, '$.manifest.plan_id')=?""",
+                (plan.plan_id,),
+            ).fetchone()
+            if pending and row["status"] in {"completed", "completed_with_failures", "cancelled"}:
+                return "awaiting_remote_approval"
         match row["status"]:
             case "running" | "queued":
                 return "applying_local" if row["phase"] == "local" else "reconciling_remote"
             case "interrupted":
                 return "interrupted"
             case "completed":
-                return "local_applied" if row["phase"] == "local" else "reconciled"
+                return {"local": "local_applied", "remote": "reconciled", "reopen": "remote_recovered"}[
+                    row["phase"]
+                ]
             case _:
                 return "local_partial" if row["phase"] == "local" else "remote_partial"
 
-    def interrupt_expired(self, *, startup=False):
+    def interrupt_expired(self, *, startup=False, restored=False):
         with self.write() as conn:
             rows = conn.execute(
                 """SELECT id FROM backlog_operations WHERE
-                   (status='running' AND lease_expires_at <= ?) OR (status='queued' AND ?)""",
-                (time.time(), startup),
+                   (status='running' AND (lease_expires_at <= ? OR ?))
+                   OR (status='queued' AND (? OR ?))""",
+                (time.time(), restored, startup, restored),
             ).fetchall()
             for row in rows:
                 op = self._operation(conn, row["id"])
@@ -294,13 +343,13 @@ class Journal:
         return dict(row) | {"result": json.loads(row["result"])}
 
     @staticmethod
-    def set_step(conn, op_id, number, step, status, *, result=None, error=None):
+    def set_step(conn, op_id, number, step, status, *, result=None, error=None, count=True):
         conn.execute(
             """UPDATE backlog_operation_steps SET status=?, attempts=attempts+?, last_error_code=?,
                result=COALESCE(?,result), updated_at=? WHERE operation_id=? AND issue_number=? AND step=?""",
             (
                 status,
-                int(status == "running"),
+                int(count and status == "running"),
                 error,
                 json.dumps(result) if result is not None else None,
                 stamp(),
@@ -348,19 +397,39 @@ class Journal:
             else:
                 if op["status"] not in {"completed_with_failures", "cancelled"}:
                     raise OperationError("not_retryable")
+                if op["phase"] == "remote":
+                    newest = self.prior_remote_item(conn, op["plan_id"], number, "remote")
+                    if newest and newest["id"] != op_id:
+                        raise OperationError("remote_approval_superseded")
+                    if self.prior_remote_item(conn, op["plan_id"], number, "reopen"):
+                        raise OperationError("remote_recovery_started")
                 row = conn.execute(
-                    """SELECT 1 FROM backlog_operation_steps WHERE operation_id=? AND issue_number=?
-                       AND (status IN ('failed_retryable','failed_permanent','running','pending'))""",
+                    """SELECT status,result FROM backlog_operation_steps
+                       WHERE operation_id=? AND issue_number=? AND status!='succeeded'
+                       ORDER BY rowid LIMIT 1""",
                     (op_id, number),
                 ).fetchone()
-                if not row:
+                if not row or (
+                    row["status"] == "needs_review" and json.loads(row["result"]).get("delivery")
+                    not in {"in_flight", "acknowledged"}
+                ) or row["status"] == "skipped":
                     raise OperationError("not_retryable")
                 # Preserve any in-flight remote intent and every successful boundary.
                 conn.execute(
-                    """UPDATE backlog_operation_steps SET status='pending', attempts=0, last_error_code=NULL
-                       WHERE operation_id=? AND issue_number=? AND status IN ('failed_retryable','failed_permanent')""",
+                    """UPDATE backlog_operation_steps SET status='pending', last_error_code=NULL
+                       WHERE operation_id=? AND issue_number=? AND
+                       (status IN ('failed_retryable','failed_permanent') OR
+                        (status='needs_review' AND json_extract(result,'$.delivery')
+                         IN ('in_flight','acknowledged')))""",
                     (op_id, number),
                 )
+            if conn.execute(
+                """SELECT 1 FROM backlog_operation_steps WHERE operation_id=?
+                   AND (? IS NULL OR issue_number=?) AND status!='succeeded'
+                   AND json_extract(result,'$.retry_at')>?""",
+                (op_id, number, number, time.time()),
+            ).fetchone():
+                raise OperationError("retry_not_due")
             try:
                 conn.execute(
                     """UPDATE backlog_operations SET status='queued', finished_at=NULL, cancel_requested=0,

@@ -71,14 +71,30 @@ def cmd_rebuild_wiki(args: argparse.Namespace) -> int:
 
 def cmd_export(args: argparse.Namespace) -> int:
     settings = load_settings(Path(args.config) if args.config else None)
-    from adhd_hub.backup import export_data_dir, is_encrypted_backup
+    from contextlib import nullcontext
+
+    from adhd_hub.backup import backlog_storage_guard, export_data_dir, is_encrypted_backup
 
     passphrase = args.passphrase or None
     out = Path(args.output)
-    data = export_data_dir(settings.data_dir, passphrase=passphrase)
-    if passphrase and out.suffix == ".zip":
-        out = out.with_suffix(".zip.enc")
-    out.write_bytes(data)
+    from adhd_hub.backlog.backup_evidence import record_export
+    from adhd_hub.backlog.journal import stamp
+
+    track = bool(settings.backlog_require_backup_projects) and settings.db_path.is_file()
+    consistent = settings.backlog_enabled or track
+    with backlog_storage_guard(settings.data_dir) if consistent else nullcontext():
+        cutoff = stamp() if track else None
+        data = export_data_dir(settings.data_dir, passphrase=passphrase, consistent_database=consistent)
+        if passphrase and out.suffix == ".zip":
+            out = out.with_suffix(".zip.enc")
+        if cutoff:
+            with out.open("wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            record_export(settings.db_path, out, cutoff)
+        else:
+            out.write_bytes(data)
     kind = "encrypted" if is_encrypted_backup(data) else "zip"
     print(f"{out.resolve()} ({kind})")
     return 0
@@ -86,15 +102,21 @@ def cmd_export(args: argparse.Namespace) -> int:
 
 def cmd_import(args: argparse.Namespace) -> int:
     settings = load_settings(Path(args.config) if args.config else None)
-    from adhd_hub.backup import import_data_dir
+    from adhd_hub.backup import backlog_storage_guard, import_data_dir
 
     archive = Path(args.archive).read_bytes()
-    result = import_data_dir(
-        settings.data_dir,
-        archive,
-        replace=not args.merge,
-        passphrase=args.passphrase or None,
-    )
+    with backlog_storage_guard(settings.data_dir, restore=True):
+        result = import_data_dir(
+            settings.data_dir,
+            archive,
+            replace=not args.merge,
+            passphrase=args.passphrase or None,
+        )
+        if "hub.sqlite3" in result["restored"]:
+            from adhd_hub.backlog.journal import Journal
+            from adhd_hub.store import Store
+
+            Journal(Store(settings.db_path)).interrupt_expired(restored=True)
     print(result)
     return 0
 

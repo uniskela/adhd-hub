@@ -923,7 +923,8 @@ def build_router(service: HubService, auth_dep) -> APIRouter:
         try:
             return service.import_backup(raw, replace=replace, passphrase=secret)
         except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
+            status = 409 if str(exc) == "backlog_storage_busy" else 400
+            raise HTTPException(status, str(exc)) from exc
         except zipfile.BadZipFile as exc:
             if is_encrypted_backup(raw):
                 raise HTTPException(400, "encrypted backup needs a passphrase") from exc

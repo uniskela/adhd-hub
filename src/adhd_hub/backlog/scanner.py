@@ -243,6 +243,11 @@ def _login(raw: dict) -> str:
     return value.strip().casefold() if isinstance(value, str) else ""
 
 
+def _pinned(raw: dict) -> bool:
+    order = raw.get("pin_order")
+    return bool(raw.get("pinned")) or (type(order) is int and order > 0)
+
+
 def _dt(value: str) -> datetime | None:
     try:
         parsed = datetime.fromisoformat(value)
@@ -302,7 +307,7 @@ def issue_data(raw: dict, cfg: ForgeConfig, repo: Repository):
             "assignees": snap.assignee_logins,
             "locked": raw.get("locked"),
             "author": _login(raw),
-            "pinned": raw.get("pinned"),
+            "pinned": True if _pinned(raw) else raw.get("pinned"),
             "reactions": raw.get("reactions"),
             "state_reason": raw.get("state_reason"),
         }
@@ -331,7 +336,7 @@ def issue_data(raw: dict, cfg: ForgeConfig, repo: Repository):
         flags.append(ProtectionFlag.milestone)
     if raw.get("locked"):
         flags.append(ProtectionFlag.locked)
-    if raw.get("pinned") or "pinned" in snap.labels:
+    if _pinned(raw) or "pinned" in snap.labels:
         flags.append(ProtectionFlag.pinned)
     if not comments_known or _dt(snap.updated_at) is None:
         flags.append(ProtectionFlag.incomplete_read)
@@ -386,7 +391,7 @@ def _enrich(reader: ForgeReader, item: ScanItem, trusted: set[str]):
             flags.add(ProtectionFlag.incomplete_read)
         item.protection_flags = sorted(flags)
     for event in reader.issue_details(number, "timeline"):
-        if (event.get("event") or event.get("type")) == "pinned":
+        if (event.get("event") or event.get("type")) in {"pin", "pinned"}:
             flags.add(ProtectionFlag.pinned)
         if _pr_event(event):
             flags.add(ProtectionFlag.linked_pull_request)
