@@ -321,6 +321,8 @@ class PendingActionKind(StrEnum):
     rename_project = "rename_project"
     sync_review = "sync_review"
     merge_threads = "merge_threads"
+    backlog_plan_apply = "backlog_plan_apply"
+    backlog_detach = "backlog_detach"
 
 
 class PendingActionStatus(StrEnum):
@@ -372,6 +374,8 @@ class ThreadMergeRequest(BaseModel):
 
 class PendingActionApproval(BaseModel):
     confirm_merge: StrictBool = False
+    confirm_backlog_plan: StrictBool = False
+    approval_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 class OverlapHit(BaseModel):

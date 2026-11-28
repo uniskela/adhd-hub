@@ -46,6 +46,14 @@ def init_schema(conn: Connection):
         );
     """)
 
+    from adhd_hub.backlog.journal import init_operations
+    from adhd_hub.backlog.local_apply import init_links
+    from adhd_hub.backlog.snapshots import init_snapshots
+
+    init_snapshots(conn)
+    init_links(conn)
+    init_operations(conn)
+
 
 class BacklogStorage:
     def __init__(self, store: Store):
@@ -147,46 +155,50 @@ class BacklogStorage:
 
     def stale(self, scan_id: str) -> bool:
         with self.store._conn() as conn:
-            if conn.execute(
-                """SELECT 1 FROM backlog_scan_items WHERE scan_id = ?
-                   AND json_extract(item, '$.ai_status') = 'stale_snapshot' LIMIT 1""",
-                (scan_id,),
-            ).fetchone():
-                return True
-            row = conn.execute(
-                """SELECT 1 FROM backlog_scans old
-                   JOIN backlog_scans new ON new.target_key = old.target_key
-                        AND new.created_at > old.created_at
-                        AND new.status IN ('completed', 'partial')
-                   JOIN backlog_scan_items before ON before.scan_id = old.id
-                   LEFT JOIN backlog_scan_items after ON after.scan_id = new.id
-                        AND before.issue_number = after.issue_number
-                   WHERE old.id = ? AND (
-                       (json_extract(new.summary, '$.repository_id') IS NOT NULL
-                           AND json_extract(old.summary, '$.repository_id')
-                               IS NOT json_extract(new.summary, '$.repository_id'))
-                       OR (after.issue_number IS NOT NULL AND (
-                           before.source_revision <> after.source_revision
-                           OR json_extract(before.item, '$.issue.linked_thread_id')
-                                  IS NOT json_extract(after.item, '$.issue.linked_thread_id')
-                           OR EXISTS (
-                               SELECT 1 FROM json_each(after.item, '$.issue.protection_flags') added
-                               WHERE NOT EXISTS (
-                                   SELECT 1 FROM json_each(before.item, '$.issue.protection_flags') prior
-                                   WHERE prior.value = added.value
-                               )
+            return self.stale_in(conn, scan_id)
+
+    @staticmethod
+    def stale_in(conn, scan_id: str) -> bool:
+        if conn.execute(
+            """SELECT 1 FROM backlog_scan_items WHERE scan_id = ?
+               AND json_extract(item, '$.ai_status') = 'stale_snapshot' LIMIT 1""",
+            (scan_id,),
+        ).fetchone():
+            return True
+        row = conn.execute(
+            """SELECT 1 FROM backlog_scans old
+               JOIN backlog_scans new ON new.target_key = old.target_key
+                    AND new.created_at > old.created_at
+                    AND new.status IN ('completed', 'partial')
+               JOIN backlog_scan_items before ON before.scan_id = old.id
+               LEFT JOIN backlog_scan_items after ON after.scan_id = new.id
+                    AND before.issue_number = after.issue_number
+               WHERE old.id = ? AND (
+                   (json_extract(new.summary, '$.repository_id') IS NOT NULL
+                       AND json_extract(old.summary, '$.repository_id')
+                           IS NOT json_extract(new.summary, '$.repository_id'))
+                   OR (after.issue_number IS NOT NULL AND (
+                       before.source_revision <> after.source_revision
+                       OR json_extract(before.item, '$.issue.linked_thread_id')
+                              IS NOT json_extract(after.item, '$.issue.linked_thread_id')
+                       OR EXISTS (
+                           SELECT 1 FROM json_each(after.item, '$.issue.protection_flags') added
+                           WHERE NOT EXISTS (
+                               SELECT 1 FROM json_each(before.item, '$.issue.protection_flags') prior
+                               WHERE prior.value = added.value
                            )
-                       )) OR (
-                           after.issue_number IS NULL
-                           AND COALESCE(json_extract(new.summary, '$.listing_complete'), new.status = 'completed')
-                           AND NOT json_extract(new.summary, '$.truncated')
-                           AND json_extract(new.summary, '$.policy_hash') = json_extract(old.summary, '$.policy_hash')
-                           AND json_extract(new.summary, '$.selector') = json_extract(old.summary, '$.selector')
-                           AND json_extract(new.summary, '$.include_closed') = json_extract(old.summary, '$.include_closed')
                        )
-                   ) LIMIT 1""",
-                (scan_id,),
-            ).fetchone()
+                   )) OR (
+                       after.issue_number IS NULL
+                       AND COALESCE(json_extract(new.summary, '$.listing_complete'), new.status = 'completed')
+                       AND NOT json_extract(new.summary, '$.truncated')
+                       AND json_extract(new.summary, '$.policy_hash') = json_extract(old.summary, '$.policy_hash')
+                       AND json_extract(new.summary, '$.selector') = json_extract(old.summary, '$.selector')
+                       AND json_extract(new.summary, '$.include_closed') = json_extract(old.summary, '$.include_closed')
+                   )
+               ) LIMIT 1""",
+            (scan_id,),
+        ).fetchone()
         return row is not None
 
     def cached(self, key: str) -> Advisory | None:
@@ -228,7 +240,8 @@ class BacklogStorage:
     def update_plan(self, plan: DraftPlan, expected_version: int) -> bool:
         with self.store._conn() as conn:
             result = conn.execute(
-                "UPDATE backlog_plans SET version = ?, draft = ? WHERE id = ? AND version = ?",
+                """UPDATE backlog_plans SET version = ?, draft = ? WHERE id = ? AND version = ?
+                   AND NOT EXISTS (SELECT 1 FROM backlog_operations WHERE plan_id=backlog_plans.id)""",
                 (plan.version, plan.model_dump_json(), plan.plan_id, expected_version),
             )
             return result.rowcount == 1

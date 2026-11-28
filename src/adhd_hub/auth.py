@@ -90,15 +90,30 @@ def auth_dependency(settings: Settings, sessions: BrowserSessions, connect_store
         if credentials is None and sessions.valid(request.cookies.get(COOKIE_NAME)):
             if request.method not in {"GET", "HEAD", "OPTIONS"}:
                 require_browser_request(request, settings)
+            request.state.hub_interactive = True
             return
         if credentials is not None:
             if token_matches(settings, credentials.credentials):
                 return
             if connect_store is not None and connect_store.valid_session(credentials.credentials):
+                request.state.hub_interactive = True
                 return
         require_auth(settings, credentials)
 
     return _dep
+
+
+def require_backlog_operator(request: Request, settings: Settings) -> None:
+    if not getattr(request.state, "hub_interactive", False):
+        raise HTTPException(403, "interactive_session_required")
+    key = settings.backlog_operator_key
+    secret = key.get_secret_value() if key else ""
+    supplied = request.headers.get("x-hub-backlog-approval", "")
+    # A Hub bearer token can mint a browser session or reset its password.
+    if len(secret) < 32 or token_matches(settings, secret) or not secrets.compare_digest(
+        supplied.encode(), secret.encode(),
+    ):
+        raise HTTPException(403, "operator_confirmation_required")
 
 
 @dataclass

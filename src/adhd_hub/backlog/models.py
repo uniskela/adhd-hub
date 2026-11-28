@@ -274,7 +274,18 @@ class DraftPlan(Contract):
     scan_id: str
     project_slug: str
     policy_hash: str
-    state: Literal["draft"] = "draft"
+    state: Literal[
+        "draft",
+        "awaiting_local_approval",
+        "applying_local",
+        "interrupted",
+        "local_applied",
+        "local_partial",
+        "awaiting_remote_approval",
+        "reconciling_remote",
+        "reconciled",
+        "remote_partial",
+    ] = "draft"
     version: int = 1
     items: list[DraftItem]
 
@@ -299,3 +310,7 @@ class DraftEdit(Contract):
 class DraftPatch(Contract):
     expected_version: Annotated[int, Field(ge=1)]
     items: Annotated[list[DraftEdit], Field(min_length=1, max_length=1000)]
+
+
+class PhaseSelection(Contract):
+    phase: Literal["local", "remote"] = "local"

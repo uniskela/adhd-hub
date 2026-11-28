@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections import Counter
 from datetime import UTC, datetime
 from threading import Lock
@@ -52,7 +53,10 @@ class BacklogError(Exception):
 class BacklogService:
     def __init__(self, hub: HubService):
         self.hub = hub
+        from adhd_hub.backlog.migration import MigrationService
+
         self.storage = BacklogStorage(hub.store)
+        self.migration = MigrationService(self)
         self._ai_lock = Lock()
         self._ai_in_flight: set[str] = set()
 
@@ -366,6 +370,13 @@ class BacklogService:
                         item.deterministic.destination if disposition != Disposition.skip else None
                     ),
                     protection_flags=flags,
+                    proposed_fields=DraftFields(
+                        **item.issue.structured.model_dump(),
+                        title=re.sub(
+                            r"^\[adhd\]\s*", "", item.issue.title, flags=re.IGNORECASE
+                        ).strip()[:120]
+                        or None,
+                    ),
                     ai_status=item.ai_status,
                     ai=item.ai,
                 )
@@ -385,12 +396,15 @@ class BacklogService:
         plan = self.storage.plan(plan_id)
         if plan is None:
             raise BacklogError(404, "plan_not_found")
-        return plan
+        return plan.model_copy(update={"state": self.migration.journal.plan_state(plan)})
 
     def patch_plan(self, plan_id, request: DraftPatch):
         plan = self.get_plan(plan_id)
         if plan.version != request.expected_version:
             raise BacklogError(409, "version_conflict")
+        if plan.state not in {"draft", "awaiting_local_approval"}:
+            raise BacklogError(409, "plan_locked")
+        plan.state = "draft"
         scan = self.get_scan(plan.scan_id)
         project, _ = self._ready(scan)
         items = {item.issue_number: item for item in plan.items}
@@ -462,10 +476,12 @@ class BacklogService:
             ):
                 raise BacklogError(422, "protected_requires_override")
             if isinstance(item.destination, ExistingThread):
-                dest_id = item.destination.thread_id
-                thread = self.hub.store.get_thread(dest_id)
-                if not self._is_local_destination(project, thread) or self.hub.store.get_meta(
-                    f"forge_issue:{dest_id}"
+                thread = self.hub.store.get_thread(item.destination.thread_id)
+                if (
+                    thread is None
+                    or thread.project_slug != project.slug
+                    or thread.merged_into
+                    or thread.status not in {ThreadStatus.open, ThreadStatus.blocked}
                 ):
                     raise BacklogError(422, "invalid_destination")
         self._validate_clusters(items)

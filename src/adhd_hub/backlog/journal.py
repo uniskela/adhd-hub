@@ -1,0 +1,372 @@
+"""SQLite journal for approved backlog operations. The forge queue holds only wakeups."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from adhd_hub.backlog.models import DraftPlan
+from adhd_hub.backlog.scanner import digest
+from adhd_hub.models import PendingActionKind
+
+LEASE_SECONDS = 60
+ACTIVE = ("queued", "running", "interrupted")
+
+
+class OperationError(ValueError):
+    def __init__(self, code: str, *, status: str = "needs_review", retry_after: int | None = None):
+        self.code = code
+        self.status = status
+        self.retry_after = retry_after
+        super().__init__(code)
+
+
+def stamp() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def init_operations(conn: sqlite3.Connection):
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS backlog_operations (
+            id TEXT PRIMARY KEY, action_id TEXT NOT NULL UNIQUE REFERENCES pending_actions(id),
+            plan_id TEXT NOT NULL REFERENCES backlog_plans(id), target_key TEXT NOT NULL,
+            phase TEXT NOT NULL, approval_hash TEXT NOT NULL, manifest TEXT NOT NULL,
+            status TEXT NOT NULL, lease_owner TEXT, lease_expires_at REAL,
+            cancel_requested INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT,
+            retry_issue_number INTEGER
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS backlog_operation_active_target
+            ON backlog_operations(target_key) WHERE status IN ('queued','running','interrupted');
+        CREATE UNIQUE INDEX IF NOT EXISTS backlog_operation_local_plan
+            ON backlog_operations(plan_id) WHERE phase = 'local';
+        CREATE INDEX IF NOT EXISTS backlog_operation_plan
+            ON backlog_operations(plan_id, created_at);
+        CREATE TABLE IF NOT EXISTS backlog_operation_steps (
+            operation_id TEXT NOT NULL REFERENCES backlog_operations(id),
+            issue_number INTEGER NOT NULL, step TEXT NOT NULL, status TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0, idempotency_key TEXT NOT NULL UNIQUE,
+            last_error_code TEXT, result TEXT NOT NULL DEFAULT '{}', updated_at TEXT NOT NULL,
+            PRIMARY KEY(operation_id, issue_number, step)
+        );
+    """)
+
+    if "retry_issue_number" not in {
+        row[1] for row in conn.execute("PRAGMA table_info(backlog_operations)")
+    }:
+        conn.execute("ALTER TABLE backlog_operations ADD COLUMN retry_issue_number INTEGER")
+
+
+class Journal:
+    def __init__(self, store):
+        self.store = store
+
+    @contextmanager
+    def write(self):
+        with self.store._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            yield conn
+
+    @staticmethod
+    def verify_plan(conn, manifest):
+        row = conn.execute(
+            "SELECT version,draft FROM backlog_plans WHERE id = ?", (manifest["plan_id"],)
+        ).fetchone()
+        if row is None or row["version"] != manifest["version"]:
+            raise OperationError("plan_stale")
+        draft = DraftPlan.model_validate_json(row["draft"])
+        if digest(draft.model_dump(mode="json", exclude={"state"})) != manifest["plan_token"]:
+            raise OperationError("plan_stale")
+
+    @staticmethod
+    def _event(conn, kind, operation, suffix="", number=None, *, thread_id=None):
+        from adhd_hub.backlog.migration_events import record_event
+
+        metadata = {"operation_id": operation["id"]}
+        if number is not None:
+            metadata["issue_number"] = number
+        return record_event(
+            conn,
+            f"backlog.{kind}",
+            operation["manifest"]["project_slug"],
+            f"fbm:{operation['id']}:{kind}:{suffix}",
+            metadata=metadata, thread_id=thread_id,
+        )
+
+    def submit(self, kind: PendingActionKind, manifest: dict) -> dict:
+        payload = {"approval_hash": digest(manifest), "manifest": manifest}
+        with self.write() as conn:
+            self.verify_plan(conn, manifest)
+            prior = conn.execute(
+                """SELECT * FROM pending_actions WHERE kind = ? AND status = 'pending'
+                   AND json_extract(payload, '$.approval_hash') = ?""",
+                (kind.value, payload["approval_hash"]),
+            ).fetchone()
+            if prior:
+                return self.store._row_pending(prior).model_dump(mode="json")
+            action_id = uuid4().hex
+            conn.execute(
+                """INSERT INTO pending_actions (id,kind,status,payload,source_tool,created_at)
+                   VALUES (?,?,'pending',?,'api',?)""",
+                (action_id, kind.value, json.dumps(payload), stamp()),
+            )
+            self._event(conn, "plan_submitted", {"id": action_id, "manifest": manifest})
+            row = conn.execute(
+                "SELECT * FROM pending_actions WHERE id = ?", (action_id,)
+            ).fetchone()
+            return self.store._row_pending(row).model_dump(mode="json")
+
+    def approve(self, action_id: str, approval_hash: str, target_key: str, steps: tuple[str, ...]):
+        with self.write() as conn:
+            row = conn.execute(
+                "SELECT * FROM pending_actions WHERE id = ?", (action_id,)
+            ).fetchone()
+            if not row:
+                raise KeyError(action_id)
+            action = self.store._row_pending(row)
+            manifest = action.payload["manifest"]
+            if (
+                digest(manifest) != approval_hash
+                or action.payload["approval_hash"] != approval_hash
+            ):
+                raise OperationError("plan_stale")
+            previous = conn.execute(
+                "SELECT id FROM backlog_operations WHERE action_id = ?", (action_id,)
+            ).fetchone()
+            if previous:
+                return previous["id"], False
+            if action.status != "pending":
+                raise OperationError("action_resolved")
+            self.verify_plan(conn, manifest)
+            op_id = uuid4().hex
+            try:
+                conn.execute(
+                    """INSERT INTO backlog_operations
+                       (id,action_id,plan_id,target_key,phase,approval_hash,manifest,status,created_at)
+                       VALUES (?,?,?,?,?,?,?,'queued',?)""",
+                    (
+                        op_id,
+                        action_id,
+                        manifest["plan_id"],
+                        target_key,
+                        manifest["phase"],
+                        approval_hash,
+                        json.dumps(manifest),
+                        stamp(),
+                    ),
+                )
+            except sqlite3.IntegrityError:
+                raise OperationError("operation_conflict") from None
+            conn.executemany(
+                """INSERT INTO backlog_operation_steps
+                   (operation_id,issue_number,step,status,idempotency_key,updated_at)
+                   VALUES (?,?,?,?,?,?)""",
+                [
+                    (
+                        op_id,
+                        item["number"],
+                        step,
+                        "pending",
+                        f"fbm:{op_id}:{item['number']}:{step}",
+                        stamp(),
+                    )
+                    for item in manifest["items"]
+                    for step in steps
+                ],
+            )
+            conn.execute(
+                "UPDATE pending_actions SET status = 'approved', resolved_at = ? WHERE id = ?",
+                (stamp(), action_id),
+            )
+            self._event(conn, "plan_approved", {"id": op_id, "manifest": manifest})
+            return op_id, True
+
+    @staticmethod
+    def _operation(conn, op_id):
+        row = conn.execute("SELECT * FROM backlog_operations WHERE id = ?", (op_id,)).fetchone()
+        if not row:
+            raise KeyError(op_id)
+        op = dict(row)
+        op["manifest"] = json.loads(op["manifest"])
+        if digest(op["manifest"]) != op["approval_hash"]:
+            raise OperationError("journal_corrupt")
+        return op
+
+    def read(self, op_id):
+        with self.store._conn() as conn:
+            op = self._operation(conn, op_id)
+            op["steps"] = [
+                dict(row) | {"result": json.loads(row["result"])}
+                for row in conn.execute(
+                    "SELECT * FROM backlog_operation_steps WHERE operation_id = ? ORDER BY rowid",
+                    (op_id,),
+                )
+            ]
+        return op
+
+    def local_operation(self, plan_id):
+        with self.store._conn() as conn:
+            row = conn.execute(
+                "SELECT id FROM backlog_operations WHERE plan_id = ? AND phase = 'local'",
+                (plan_id,),
+            ).fetchone()
+        return self.read(row["id"]) if row else None
+
+    def plan_state(self, plan: DraftPlan) -> str:
+        with self.store._conn() as conn:
+            row = conn.execute(
+                """SELECT phase,status FROM backlog_operations WHERE plan_id=?
+                   AND phase IN ('local','remote') ORDER BY created_at DESC LIMIT 1""",
+                (plan.plan_id,),
+            ).fetchone()
+            if not row:
+                pending = conn.execute(
+                    """SELECT 1 FROM pending_actions WHERE kind='backlog_plan_apply'
+                       AND status='pending' AND json_extract(payload, '$.manifest.plan_id')=?
+                       AND json_extract(payload, '$.manifest.version')=?""",
+                    (plan.plan_id, plan.version),
+                ).fetchone()
+                return "awaiting_local_approval" if pending else "draft"
+        match row["status"]:
+            case "running" | "queued":
+                return "applying_local" if row["phase"] == "local" else "reconciling_remote"
+            case "interrupted":
+                return "interrupted"
+            case "completed":
+                return "local_applied" if row["phase"] == "local" else "reconciled"
+            case _:
+                return "local_partial" if row["phase"] == "local" else "remote_partial"
+
+    def interrupt_expired(self, *, startup=False):
+        with self.write() as conn:
+            rows = conn.execute(
+                """SELECT id FROM backlog_operations WHERE
+                   (status='running' AND lease_expires_at <= ?) OR (status='queued' AND ?)""",
+                (time.time(), startup),
+            ).fetchall()
+            for row in rows:
+                op = self._operation(conn, row["id"])
+                conn.execute(
+                    """UPDATE backlog_operations SET status=?, lease_owner=NULL, lease_expires_at=NULL
+                       WHERE id=?""",
+                    ("cancelled" if op["cancel_requested"] else "interrupted", op["id"]),
+                )
+                self._event(conn, "operation_interrupted", op, str(op["lease_owner"]))
+
+    def claim(self, op_id, owner):
+        with self.write() as conn:
+            row = conn.execute(
+                """UPDATE backlog_operations SET status='running', lease_owner=?, lease_expires_at=?,
+                   started_at=COALESCE(started_at,?) WHERE id=? AND status='queued' AND NOT cancel_requested""",
+                (owner, time.time() + LEASE_SECONDS, stamp(), op_id),
+            )
+            return row.rowcount == 1
+
+    @contextmanager
+    def owned(self, op_id, owner, *, allow_cancel=False):
+        with self.write() as conn:
+            row = conn.execute(
+                """SELECT cancel_requested FROM backlog_operations WHERE
+                   id=? AND status='running' AND lease_owner=? AND lease_expires_at > ?""",
+                (op_id, owner, time.time()),
+            ).fetchone()
+            if not row:
+                raise OperationError("lease_lost")
+            if row["cancel_requested"] and not allow_cancel:
+                raise OperationError("cancelled")
+            conn.execute(
+                "UPDATE backlog_operations SET lease_expires_at=? WHERE id=?",
+                (time.time() + LEASE_SECONDS, op_id),
+            )
+            yield conn
+
+    @staticmethod
+    def step(conn, op_id, number, step):
+        row = conn.execute(
+            """SELECT * FROM backlog_operation_steps
+               WHERE operation_id=? AND issue_number=? AND step=?""",
+            (op_id, number, step),
+        ).fetchone()
+        return dict(row) | {"result": json.loads(row["result"])}
+
+    @staticmethod
+    def set_step(conn, op_id, number, step, status, *, result=None, error=None):
+        conn.execute(
+            """UPDATE backlog_operation_steps SET status=?, attempts=attempts+?, last_error_code=?,
+               result=COALESCE(?,result), updated_at=? WHERE operation_id=? AND issue_number=? AND step=?""",
+            (
+                status,
+                int(status == "running"),
+                error,
+                json.dumps(result) if result is not None else None,
+                stamp(),
+                op_id,
+                number,
+                step,
+            ),
+        )
+
+    def finish(self, op_id, owner, status):
+        with self.owned(op_id, owner, allow_cancel=True) as conn:
+            row = self._operation(conn, op_id)
+            if row["cancel_requested"]:
+                status = "cancelled"
+            conn.execute(
+                """UPDATE backlog_operations SET status=?,finished_at=?,lease_owner=NULL,
+                   lease_expires_at=NULL WHERE id=?""",
+                (status, stamp(), op_id),
+            )
+            self._event(
+                conn,
+                "operation_completed" if status != "interrupted" else "operation_interrupted",
+                row,
+                owner,
+            )
+
+    def cancel(self, op_id):
+        with self.write() as conn:
+            op = self._operation(conn, op_id)
+            if op["status"] in ACTIVE:
+                conn.execute(
+                    """UPDATE backlog_operations SET cancel_requested=1, status=CASE
+                       WHEN status='running' THEN status ELSE 'cancelled' END WHERE id=?""",
+                    (op_id,),
+                )
+            return op["status"] in ACTIVE
+
+    def requeue(self, op_id, number=None):
+        self.interrupt_expired()
+        with self.write() as conn:
+            op = self._operation(conn, op_id)
+            if number is None:
+                if op["status"] != "interrupted":
+                    raise OperationError("not_interrupted")
+            else:
+                if op["status"] not in {"completed_with_failures", "cancelled"}:
+                    raise OperationError("not_retryable")
+                row = conn.execute(
+                    """SELECT 1 FROM backlog_operation_steps WHERE operation_id=? AND issue_number=?
+                       AND (status IN ('failed_retryable','failed_permanent','running','pending'))""",
+                    (op_id, number),
+                ).fetchone()
+                if not row:
+                    raise OperationError("not_retryable")
+                # Preserve any in-flight remote intent and every successful boundary.
+                conn.execute(
+                    """UPDATE backlog_operation_steps SET status='pending', attempts=0, last_error_code=NULL
+                       WHERE operation_id=? AND issue_number=? AND status IN ('failed_retryable','failed_permanent')""",
+                    (op_id, number),
+                )
+            try:
+                conn.execute(
+                    """UPDATE backlog_operations SET status='queued', finished_at=NULL, cancel_requested=0,
+                       retry_issue_number=COALESCE(?,retry_issue_number) WHERE id=?""",
+                    (number, op_id),
+                )
+            except sqlite3.IntegrityError:
+                raise OperationError("operation_conflict") from None
+            return op
