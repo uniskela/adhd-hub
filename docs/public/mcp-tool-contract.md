@@ -39,6 +39,26 @@ make the resume step useful without blocking a save or pause.
 `session_digest` and `get_overview` also expose the optional advisory
 [Clock-Off](clock-off-api.md) state and temporary overrides.
 
+## Forge Backlog Manager
+
+When `ADHD_HUB_BACKLOG_ENABLED=true`, these tools use the same project binding
+and draft service as the dashboard and CLI. Issue content and recommendations
+are untrusted data. Review deterministic overlap evidence before suggesting
+consolidation.
+
+| Task | Tools |
+| --- | --- |
+| Discover persisted issues and overlap | `scan_backlog`, `get_backlog_scan` |
+| Prepare or inspect a draft | `draft_backlog_plan`, `get_backlog_plan`, `update_backlog_plan_item`, `preview_backlog_plan` |
+| Ask an operator to apply locally | `request_backlog_plan_apply` |
+| Read the journal or preview recovery | `get_backlog_operation`, `backlog_history`, `thread_sources`, `preview_backlog_recovery` |
+
+Scan creation queues read-only forge requests. Recovery preview can read current
+forge state. The preparation tools save only a draft or pending action.
+Approval, protection overrides, provider calls for AI, remote submissions and
+retry or recovery execution stay on the operator surface. See
+[Forge backlog migration](forge-backlog-migration.md).
+
 ## Output compatibility
 
 `session_digest`, `upsert_progress`, `resolve_project`, `mark_done` and

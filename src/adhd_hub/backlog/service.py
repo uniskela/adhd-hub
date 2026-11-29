@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import logging
 import re
 from collections import Counter
@@ -21,6 +22,7 @@ from adhd_hub.backlog.models import (
     DraftPatch,
     DraftPlan,
     ExistingThread,
+    ScanPage,
     ScanRequest,
     ScanSummary,
 )
@@ -130,6 +132,24 @@ class BacklogService:
         if scan is None:
             raise BacklogError(404, "scan_not_found")
         return scan
+
+    def scan_page(self, scan_id, limit=50, cursor=None, kind=None, cluster=None):
+        self.get_scan(scan_id)
+        after = 0
+        if cursor is not None:
+            try:
+                scope, raw = base64.b64decode(cursor, altchars=b"-_", validate=True).decode().split(":")
+                after = int(raw)
+                if scope != scan_id or not 0 < after < 2**63:
+                    raise ValueError
+            except (ValueError, UnicodeError):
+                raise BacklogError(422, "invalid_cursor") from None
+        rows = self.storage.items(scan_id, after=after, limit=limit + 1, kind=kind, cluster=cluster)
+        next_cursor = None
+        if len(rows) > limit:
+            number = rows[limit - 1].issue.identity.number
+            next_cursor = base64.urlsafe_b64encode(f"{scan_id}:{number}".encode()).decode()
+        return ScanPage(items=rows[:limit], next_cursor=next_cursor)
 
     def _current_target(self, scan):
         try:

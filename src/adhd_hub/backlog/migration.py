@@ -16,7 +16,13 @@ from adhd_hub.backlog.local_apply import (
     preview_detach,
     verify_local,
 )
-from adhd_hub.backlog.models import ClusterDestination, Disposition, ExistingThread, NewThread
+from adhd_hub.backlog.models import (
+    ClusterDestination,
+    Disposition,
+    ExistingThread,
+    HistoryPage,
+    NewThread,
+)
 from adhd_hub.backlog.reconciliation import REMOTE_STEPS, REOPEN_STEPS, RemoteReconciliation
 from adhd_hub.backlog.scanner import (
     ForgeReader,
@@ -356,14 +362,22 @@ class MigrationService:
         job = self.hub.enqueue_forge_job("backlog_operation", payload={"operation_id": op_id})
         return {"job_id": job["job_id"], "operation_id": op_id}
 
-    def operation(self, operation_id):
-        self.journal.interrupt_expired()
+    def history(self, project_slug=None, plan_id=None, limit=30):
+        return HistoryPage(operations=self.journal.history(project_slug, plan_id, limit))
+
+    def operation(self, operation_id, *, refresh=True):
+        if refresh:
+            self.journal.interrupt_expired()
         op = self.journal.read(operation_id)
         return {
             key: value
             for key, value in op.items()
             if key not in {"lease_owner", "lease_expires_at", "manifest", "target_key"}
-        } | {"schema_version": 1, "plan_version": op["manifest"]["version"]}
+        } | {
+            "schema_version": 1,
+            "plan_version": op["manifest"]["version"],
+            "project_slug": op["manifest"]["project_slug"],
+        }
 
     def resume(self, operation_id):
         self.journal.requeue(operation_id)

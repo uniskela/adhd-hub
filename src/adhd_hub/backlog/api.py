@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
@@ -15,6 +14,7 @@ from adhd_hub.backlog.models import (
     DraftPatch,
     DraftPlan,
     DraftRequest,
+    HistoryPage,
     IssueKind,
     JobReceipt,
     PhaseSelection,
@@ -41,21 +41,6 @@ def _call(operation, *args):
         raise HTTPException(404, "backlog_record_not_found") from None
 
 
-def _cursor(scan_id: str, number: int) -> str:
-    return base64.urlsafe_b64encode(f"{scan_id}:{number}".encode()).decode()
-
-
-def _read_cursor(cursor: str, scan_id: str) -> int:
-    try:
-        scope, raw = base64.b64decode(cursor, altchars=b"-_", validate=True).decode().split(":")
-        number = int(raw)
-        if scope == scan_id and 0 < number < 2**63:
-            return number
-    except (ValueError, UnicodeError):
-        pass
-    raise HTTPException(422, "invalid_cursor")
-
-
 def build_backlog_router(backlog: BacklogService, auth_dep) -> APIRouter:
     router = APIRouter(prefix="/backlog", dependencies=[Depends(auth_dep)])
 
@@ -75,18 +60,7 @@ def build_backlog_router(backlog: BacklogService, auth_dep) -> APIRouter:
         kind: IssueKind | None = None,
         cluster: Annotated[int | None, Query(gt=0, lt=2**63)] = None,
     ):
-        _call(backlog.get_scan, scan_id)
-        after = _read_cursor(cursor, scan_id) if cursor else 0
-        rows = backlog.storage.items(
-            scan_id, after=after, limit=limit + 1, kind=kind, cluster=cluster
-        )
-        return {
-            "schema_version": VERSION,
-            "items": rows[:limit],
-            "next_cursor": _cursor(scan_id, rows[limit - 1].issue.identity.number)
-            if len(rows) > limit
-            else None,
-        }
+        return _call(backlog.scan_page, scan_id, limit, cursor, kind, cluster)
 
     @router.post("/scans/{scan_id}/ai-suggestions", status_code=202, response_model=JobReceipt)
     def ai_suggestions(scan_id: str, request: AiRequest | None = None):
@@ -119,6 +93,14 @@ def build_backlog_router(backlog: BacklogService, auth_dep) -> APIRouter:
     @router.post("/plans/{plan_id}/submit")
     def submit(plan_id: str, payload: PhaseSelection):
         return _call(migration.submit, plan_id, payload.phase, payload.issue_numbers, payload.refresh_source)
+
+    @router.get("/history", response_model=HistoryPage)
+    def history(
+        project_slug: Annotated[str | None, Query(max_length=128)] = None,
+        plan_id: Annotated[str | None, Query(max_length=64)] = None,
+        limit: Annotated[int, Query(ge=1, le=100)] = 30,
+    ):
+        return _call(migration.history, project_slug, plan_id, limit)
 
     @router.get("/operations/{operation_id}")
     def operation(operation_id: str):

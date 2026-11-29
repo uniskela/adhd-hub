@@ -438,6 +438,8 @@ def cmd_use_hub(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from adhd_hub.backlog.cli import register_backlog_cli
+
     p = argparse.ArgumentParser(prog="adhd-hub", description="ADHD Progress Hub")
     p.add_argument("-c", "--config", help="Path to config.toml")
     p.add_argument("-v", "--verbose", action="store_true")
@@ -862,6 +864,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     use_hub.set_defaults(func=cmd_use_hub)
 
+    register_backlog_cli(sub)
     return p
 
 

@@ -317,3 +317,19 @@ class PhaseSelection(Contract):
     phase: Literal["local", "remote"] = "local"
     issue_numbers: Annotated[list[IssueNumber], Field(max_length=25)] = Field(default_factory=list)
     refresh_source: Override | None = None
+
+
+class OperationSummary(Contract):
+    id: str
+    plan_id: str
+    project_slug: str
+    phase: Literal["local", "remote", "detach", "reopen"]
+    status: Literal["queued", "running", "interrupted", "cancelled", "completed", "completed_with_failures"]
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class HistoryPage(Contract):
+    schema_version: Literal[1] = VERSION
+    operations: list[OperationSummary]

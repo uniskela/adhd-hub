@@ -1347,4 +1347,9 @@ def build_mcp(service: HubService) -> MCPServer:
         """
         return service.push_openclaw_memory_sync(project_slug=project_slug, note=note)
 
+    if service.backlog is not None:
+        from adhd_hub.backlog.mcp import register_tools
+
+        register_tools(mcp, service.backlog)
+
     return mcp

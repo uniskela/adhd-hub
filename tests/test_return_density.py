@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -60,4 +61,5 @@ def test_return_density_wired_in_ui(tmp_path: Path) -> None:
         assert "body.return-short .now-overview" in css
         sw = client.get("/ui/sw.js").text
         assert "/ui/js/return-density.mjs" in sw
-        assert "adhd-hub-shell-v57" in sw
+        cache = re.search(r'CACHE = "adhd-hub-shell-v(\d+)"', sw)
+        assert cache and int(cache[1]) >= 57

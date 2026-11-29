@@ -104,6 +104,20 @@ record the provider host, model, field names, and one payload hash per sent batc
 Provider failures, cancellation, malformed data and invalid refs leave deterministic
 recommendations available. Drafts perform no forge operations.
 
+## CLI and MCP additions
+
+`GET /api/backlog/history` lists newest-first operation summaries. Optional
+`project_slug` and `plan_id` filters can be combined. `limit` accepts 1–100 and
+defaults to 30. Records include operation and plan IDs, project slug, phase,
+status and timestamps. Use `GET /api/backlog/operations/{id}` for step results.
+
+MCP uses the shared cursor for `get_backlog_scan`. Versioned structured replies
+contain `schema_version: 1` and either the requested data or a machine-readable
+`error`. The catalog is conditional on `ADHD_HUB_BACKLOG_ENABLED`. See the
+[public tool contract](../../public/mcp-tool-contract.md#forge-backlog-manager).
+The CLI uses the existing saved device session and the interactive REST operator
+gate.
+
 ## Contract fixtures
 
 [`fragmented-80.json`](../../../tests/fixtures/backlog/fragmented-80.json)

@@ -247,6 +247,19 @@ class Journal:
             ]
         return op
 
+    def history(self, project_slug, plan_id, limit):
+        with self.store._conn() as conn:
+            rows = conn.execute(
+                """SELECT o.id, o.plan_id, json_extract(p.draft, '$.project_slug') AS project_slug,
+                          o.phase, o.status,
+                          o.created_at, o.started_at, o.finished_at
+                   FROM backlog_operations o JOIN backlog_plans p ON p.id=o.plan_id
+                   WHERE (? IS NULL OR json_extract(p.draft, '$.project_slug')=?) AND (? IS NULL OR o.plan_id=?)
+                   ORDER BY o.rowid DESC LIMIT ?""",
+                (project_slug, project_slug, plan_id, plan_id, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def local_operation(self, plan_id):
         with self.store._conn() as conn:
             row = conn.execute(
