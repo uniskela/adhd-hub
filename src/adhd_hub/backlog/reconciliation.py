@@ -175,8 +175,11 @@ class RemoteReconciliation:
         scan = self.backlog.get_scan(plan.scan_id)
         cfg, binding, current_scan = self._policy(plan, scan, recovery=recovery)
         policy = current_scan.policy
-        if not recovery and current_scan.policy_hash != scan.policy_hash and refresh is None:
-            raise OperationError("remote_policy_refresh_required")
+        if not recovery:
+            if current_scan.policy_hash == scan.policy_hash:
+                binding = {}
+            elif refresh is None:
+                raise OperationError("remote_policy_refresh_required")
         remote = policy.remote if policy else None
         if remote and not recovery and len(numbers) > remote.max_closes_per_run:
             raise OperationError("invalid_remote_selection")
@@ -185,6 +188,7 @@ class RemoteReconciliation:
         if not local or local["status"] in ACTIVE:
             raise OperationError("local_operation_unfinished")
         items = {item.issue_number: item for item in plan.items}
+        local_entries = {row["number"]: row for row in local["manifest"]["items"]}
         entries = []
         with self.hub.store._conn() as conn:
             for number in sorted(numbers):
@@ -259,7 +263,14 @@ class RemoteReconciliation:
                         with self.hub.store._conn() as conn:
                             before = self._load(conn, entry["baseline"])
                         if refresh is not None:
-                            before = self._refreshed(reader, current_scan, entry, before, actor)
+                            before = self._refreshed(
+                                reader,
+                                current_scan,
+                                entry,
+                                before,
+                                actor,
+                                local_entries[entry["number"]]["flags"],
+                            )
                         if label.casefold() in before.issue.labels:
                             if not self._has_label(before, label, label_id):
                                 raise OperationError("remote_label_changed")
@@ -311,7 +322,7 @@ class RemoteReconciliation:
             raise OperationError("remote_snapshot_capacity")
 
     @staticmethod
-    def _refreshed(reader, scan, entry, original, actor):
+    def _refreshed(reader, scan, entry, original, actor, original_flags):
         latest = capture_snapshot(reader, scan, entry["number"], None, strict=True)
         if (
             not latest.complete
@@ -322,7 +333,7 @@ class RemoteReconciliation:
             raise OperationError("remote_source_changed")
         classification = latest.issue.model_copy(deep=True)
         _protect(classification, datetime.now(UTC), 0, scan.policy)
-        flags = set(classification.protection_flags)
+        flags = set(classification.protection_flags) | set(original_flags)
         assignees = latest.raw.get("assignees")
         if isinstance(assignees, list) and any(
             _login({"user": user}) != actor["login"] for user in assignees

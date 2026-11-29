@@ -326,3 +326,48 @@ def test_fresh_remote_approval_respects_new_protections(remote):
     )
     assert (response.status_code, response.json()["detail"]) == (409, "remote_protected")
     assert not forge.writes
+
+
+def test_current_policy_refresh_keeps_original_scan_protections(remote):
+    from adhd_hub.backlog.journal import OperationError
+    from adhd_hub.backlog.reconciliation import _account
+    from adhd_hub.backlog.scanner import ForgeReader
+    from adhd_hub.backlog.snapshots import load_snapshot
+
+    api, forge, path, _ = remote
+    backlog = api.hub.backlog
+    migration = backlog.migration
+    plan = backlog.get_plan(path.rsplit("/", 1)[1])
+    scan = backlog.get_scan(plan.scan_id)
+    api.hub.backlog.put_policy(
+        "demo",
+        BacklogPolicy(remote={"allow_close": True}, protect={"allow_overrides": False}),
+    )
+    cfg, _, current = migration.remote._policy(plan, scan)
+    with api.hub.store._conn() as conn:
+        original = load_snapshot(
+            conn,
+            migration.journal.step(conn, forge.local_op_id, NUMBER, "verify")["result"][
+                "snapshot_id"
+            ],
+        )
+    with migration.client() as client:
+        reader = ForgeReader(cfg, client, lambda: False)
+        with pytest.raises(OperationError, match="remote_protected"):
+            migration.remote._refreshed(
+                reader,
+                current,
+                {"number": NUMBER},
+                original,
+                _account(reader),
+                ["canonical_tracker"],
+            )
+    assert not forge.writes
+
+
+def test_unchanged_policy_keeps_pending_remote_manifest_wire_compatible(remote):
+    api, _, path, _ = remote
+    action = _pending(api, path)
+    assert "remote_policy_hash" not in action["payload"]["manifest"]
+    assert "remote_policy_revision" not in action["payload"]["manifest"]
+    assert _wait(api, _ok(_approve_remote(api, action)))["status"] == "completed"

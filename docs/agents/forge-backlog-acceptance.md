@@ -7,7 +7,8 @@ local migration in [#373](https://github.com/uniskela/adhd-hub/pull/373), remote
 reconciliation in [#374](https://github.com/uniskela/adhd-hub/pull/374), and the
 web experience in [#375](https://github.com/uniskela/adhd-hub/pull/375).
 The [CLI and MCP changes](https://github.com/uniskela/adhd-hub/pull/376) build
-on the web experience. The policy and health branch builds on the CLI and MCP.
+on the web experience. [Policy and health](https://github.com/uniskela/adhd-hub/pull/377)
+builds on the CLI and MCP.
 
 ## Verified flows
 
@@ -21,7 +22,7 @@ on the web experience. The policy and health branch builds on the CLI and MCP.
 | Policy changes | Tests cover narrower allowlists, disabled overrides, fresh backup receipts, stale pending approvals, and new approval of an already verified local migration under current policy. Writes already sent can be read back across a policy edit. Later writes remain gated. |
 | Backlog health | Tests use stored completed scans, newer partial scan evidence, and durable snooze. Session digest includes the optional advisory once per project window. The checks assert no forge requests. |
 | Browser | The temporary Hub runs through the backlog wizard, native policy editor, interactive policy save, health dismissal, keyboard, and mobile smoke paths. The UI polish script checks 24 screen, theme, and viewport combinations. |
-| Upgrade | Existing scan and plan data use their prior fingerprint when the project has no saved policy. SQLite policy storage is additive. Tests preserve guidance sync behavior and repository-specific AGENTS content. |
+| Upgrade | Existing scan and plan data and unchanged remote approvals keep their fingerprints. SQLite policy storage is additive. Tests preserve guidance sync behavior and repository-specific AGENTS content. |
 
 ## Reproduce the gates
 
