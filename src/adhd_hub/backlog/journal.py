@@ -96,6 +96,8 @@ class Journal:
         approved_revision = revisions["scanned"]
         if manifest["phase"] in {"detach", "reopen"}:
             approved_revision = manifest.get("recovery_policy_revision", approved_revision)
+        elif manifest["phase"] == "remote":
+            approved_revision = manifest.get("remote_policy_revision", approved_revision)
         if approved_revision != revisions["current"]:
             raise OperationError("plan_stale")
 

@@ -232,7 +232,10 @@ window.
 The schema adds project policy storage to your Hub database. Without a saved
 policy, existing startup opt-ins and scan defaults still apply. Saving new
 rules invalidates pending approvals. Rescan and review a new plan before
-applying with changed rules. The journal can still check a write already sent
+local application. For an already verified local migration, preview a
+single-issue remote source refresh with a reason. The new approval binds the
+current policy and rechecks protections while preserving the prior local
+receipt. The journal can still check a write already sent
 under its original approval and record the outcome. Further forward mutations
 require current authorization.
 

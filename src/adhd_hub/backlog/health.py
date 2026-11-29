@@ -122,7 +122,7 @@ def backlog_health(backlog, project_slug=None):
     hints = []
     for row in rows:
         scan = ScanSummary.model_validate_json(row["summary"])
-        if _snoozed(store, scan.project_slug, today):
+        if _snoozed(store, scan.project_slug, today) or backlog.storage.stale(scan.scan_id):
             continue
         try:
             backlog._current_target(scan)

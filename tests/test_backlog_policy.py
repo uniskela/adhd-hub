@@ -283,3 +283,46 @@ def test_policy_edit_after_persist_allows_local_verification_and_detach(sandbox,
     detached = _ok(api.agent.post(f"{path}/items/{NUMBER}/detach", params={"preview_only": True}))
     assert detached["items"][0]["preview"]["action"] == "dismiss"
     assert all(method == "GET" for method, _, _ in forge.calls)
+
+
+def test_fresh_remote_approval_uses_current_policy_and_original_local_receipt(remote):
+    api, forge, path, _ = remote
+    api.hub.backlog.put_policy(
+        "demo",
+        BacklogPolicy(remote={"allow_close": True, "comment": False}),
+    )
+    selection = {"phase": "remote", "issue_numbers": [NUMBER]}
+    old = api.agent.post(f"{path}/preview", json=selection)
+    assert (old.status_code, old.json()["detail"]) == (409, "remote_policy_refresh_required")
+    selection["refresh_source"] = {"reason": "Reviewed with the current project policy."}
+    pending = _ok(api.agent.post(f"{path}/submit", json=selection))["action"]
+    manifest = pending["payload"]["manifest"]
+    assert manifest["remote_policy_revision"]
+    assert manifest["items"][0]["local_operation_id"] == forge.local_op_id
+    assert manifest["expected_comment_count"] == 0
+    result = _wait(api, _ok(_approve_remote(api, pending)))
+    assert result["status"] == "completed"
+    assert [method for method, _ in forge.writes] == ["label", "close"]
+    assert api.hub.store.get_thread(forge.thread_id).status == "open"
+
+
+def test_fresh_remote_approval_respects_new_protections(remote):
+    api, forge, path, _ = remote
+    api.hub.backlog.put_policy(
+        "demo",
+        BacklogPolicy(
+            remote={"allow_close": True},
+            protect={"labels": ["review-first"], "allow_overrides": False},
+        ),
+    )
+    forge.issue["labels"] = [{"id": 55, "name": "review-first"}]
+    response = api.agent.post(
+        f"{path}/preview",
+        json={
+            "phase": "remote",
+            "issue_numbers": [NUMBER],
+            "refresh_source": {"reason": "The operator checked the revised scope."},
+        },
+    )
+    assert (response.status_code, response.json()["detail"]) == (409, "remote_protected")
+    assert not forge.writes

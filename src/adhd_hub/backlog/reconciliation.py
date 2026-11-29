@@ -128,15 +128,36 @@ class RemoteReconciliation:
 
         if plan.project_slug not in self.hub.settings.backlog_remote_projects:
             raise OperationError("remote_disabled")
-        if not recovery and scan.policy and not scan.policy.remote.allow_close:
-            raise OperationError("remote_disabled")
         try:
             if recovery:
-                return self.backlog._recovery_target(scan)
-            _, cfg = self.backlog._current_target(scan)
+                cfg, binding = self.backlog._recovery_target(scan)
+                return cfg, binding, scan
+            project, cfg = self.backlog._matching_target(scan)
         except BacklogError as exc:
             raise OperationError(exc.code) from None
-        return cfg, {}
+        revision, policy = self.backlog.storage.policy(project.slug)
+        if policy and not policy.remote.allow_close:
+            raise OperationError("remote_disabled")
+        policy_hash = self.backlog._policy_hash(project, cfg, revision)
+        current = scan.model_copy(
+            update={
+                "policy": policy,
+                "policy_revision": revision,
+                "policy_hash": policy_hash,
+            }
+        )
+        return cfg, {"remote_policy_revision": revision, "remote_policy_hash": policy_hash}, current
+
+    def _execution_policy(self, op, plan, scan):
+        recovery = op["phase"] == "reopen"
+        cfg, binding, current = self._policy(plan, scan, recovery=recovery)
+        if (
+            not recovery
+            and op["manifest"].get("remote_policy_hash", scan.policy_hash)
+            != binding["remote_policy_hash"]
+        ):
+            raise OperationError("remote_policy_changed")
+        return cfg, current
 
     def _require_backup(self, plan, phase, policy):
         return phase == "remote" and (
@@ -152,11 +173,14 @@ class RemoteReconciliation:
             raise OperationError("invalid_remote_refresh")
         plan = self.backlog.get_plan(plan_id)
         scan = self.backlog.get_scan(plan.scan_id)
-        cfg, recovery_binding = self._policy(plan, scan, recovery=recovery)
-        remote = scan.policy.remote if scan.policy else None
+        cfg, binding, current_scan = self._policy(plan, scan, recovery=recovery)
+        policy = current_scan.policy
+        if not recovery and current_scan.policy_hash != scan.policy_hash and refresh is None:
+            raise OperationError("remote_policy_refresh_required")
+        remote = policy.remote if policy else None
         if remote and not recovery and len(numbers) > remote.max_closes_per_run:
             raise OperationError("invalid_remote_selection")
-        require_backup = self._require_backup(plan, phase, scan.policy)
+        require_backup = self._require_backup(plan, phase, policy)
         local = self.journal.local_operation(plan_id)
         if not local or local["status"] in ACTIVE:
             raise OperationError("local_operation_unfinished")
@@ -164,7 +188,11 @@ class RemoteReconciliation:
         entries = []
         with self.hub.store._conn() as conn:
             for number in sorted(numbers):
-                if number not in items:
+                if number not in items or (
+                    not recovery
+                    and policy
+                    and items[number].disposition not in policy.modes_allowed
+                ):
                     raise OperationError("remote_ineligible")
                 snapshot = _local_receipt(
                     conn,
@@ -231,7 +259,7 @@ class RemoteReconciliation:
                         with self.hub.store._conn() as conn:
                             before = self._load(conn, entry["baseline"])
                         if refresh is not None:
-                            before = self._refreshed(reader, scan, entry, before, actor)
+                            before = self._refreshed(reader, current_scan, entry, before, actor)
                         if label.casefold() in before.issue.labels:
                             if not self._has_label(before, label, label_id):
                                 raise OperationError("remote_label_changed")
@@ -267,7 +295,7 @@ class RemoteReconciliation:
             "expected_reopen_count": sum("reopen" in row["writes"] for row in entries),
             "expected_comment_count": sum(row["comment"] is not None for row in entries),
             "items": entries,
-            **recovery_binding,
+            **binding,
         }
 
     @staticmethod
@@ -421,11 +449,12 @@ class RemoteReconciliation:
             result = self.journal.step(conn, op_id, number, step)["result"]
             readback = step == "postcheck" or result.get("delivery") in _UNRESOLVED
             before = self._boundaries(conn, op, plan, item, entry, step, readback=readback)
+        current_scan = scan
         try:
             if readback:
                 _, cfg = self.backlog._matching_target(scan)
             else:
-                cfg, _ = self._policy(plan, scan, recovery=op["phase"] == "reopen")
+                cfg, current_scan = self._execution_policy(op, plan, scan)
         except BacklogError as exc:
             raise OperationError(exc.code) from None
         reader = ForgeReader(cfg, client, pulse)
@@ -434,7 +463,7 @@ class RemoteReconciliation:
             actor = _account(reader)
             if actor != op["manifest"]["actor"]:
                 raise OperationError("forge_account_changed")
-            current = capture_snapshot(reader, scan, number, None, strict=True)
+            current = capture_snapshot(reader, current_scan, number, None, strict=True)
             if step == "precheck":
                 self._ensure_capacity(current, entry, recovery=op["phase"] == "reopen")
             if step == "precheck" and entry.get("refresh"):
@@ -454,11 +483,15 @@ class RemoteReconciliation:
                 marker = entry["comment"].splitlines()[-1]
                 if any(marker in (row.get("body") or "") for row in current.comments):
                     raise OperationError("remote_marker_present")
-            self._write(op, owner, plan, scan, item, entry, step, before, forge, current)
+            self._write(
+                op, owner, plan, scan, current_scan, item, entry, step, before, forge, current
+            )
         except RemoteWriteError as exc:
             raise _failure(exc) from None
 
-    def _write(self, op, owner, plan, scan, item, entry, step, before, forge, current):
+    def _write(
+        self, op, owner, plan, scan, current_scan, item, entry, step, before, forge, current
+    ):
         op_id, number = op["id"], entry["number"]
         reader = forge.reader
         for attempt in range(3):
@@ -472,7 +505,7 @@ class RemoteReconciliation:
             response = reader.get(issue_url)
             if reader.json(response, dict) != current.raw:
                 raise OperationError("remote_source_changed")
-            cfg, _ = self._policy(plan, scan, recovery=op["phase"] == "reopen")
+            cfg, _ = self._execution_policy(op, plan, scan)
             if cfg.token != reader.cfg.token:
                 raise OperationError("forge_credentials_changed")
             intent = {"delivery": "in_flight", "before": before.snapshot_id}
@@ -517,7 +550,7 @@ class RemoteReconciliation:
                 while (remaining := until - time.monotonic()) > 0:
                     reader.check()
                     time.sleep(min(remaining, 0.1))
-                current = capture_snapshot(reader, scan, number, None, strict=True)
+                current = capture_snapshot(reader, current_scan, number, None, strict=True)
                 if not same_source(before, current):
                     raise OperationError("remote_source_changed") from None
                 if _account(reader) != op["manifest"]["actor"]:
@@ -530,7 +563,7 @@ class RemoteReconciliation:
                     )
                 break
         try:
-            current = capture_snapshot(reader, scan, number, None, strict=True)
+            current = capture_snapshot(reader, current_scan, number, None, strict=True)
         except ScanReadError as exc:
             if exc.code == "cancelled":
                 raise

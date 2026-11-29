@@ -89,3 +89,28 @@ def test_health_ignores_old_policy_and_leaves_local_project_digest_unchanged(san
     )
     assert _ok(api.agent.get(HEALTH))["items"] == []
     assert len(forge.calls) == reads
+
+
+def test_health_hides_a_completed_scan_invalidated_by_a_newer_partial_read(sandbox):
+    from test_backlog_migration import _ok, _scan
+
+    from adhd_hub.backlog.scanner import digest
+
+    api, forge, _ = sandbox
+    backlog = api.hub.backlog
+    scan = backlog.get_scan(_scan(api))
+    assert _ok(api.agent.get(HEALTH))["items"]
+    partial = scan.model_copy(
+        update={
+            "scan_id": "newer-partial",
+            "status": "partial",
+            "created_at": scan.created_at + timedelta(seconds=1),
+        }
+    )
+    [item] = backlog.storage.items(scan.scan_id)
+    item.issue.source_revision = "changed-since-completion"
+    assert backlog.storage.add_scan(partial, digest(scan.repository.model_dump()))
+    backlog.storage.save_scan(partial, [item])
+    reads = len(forge.calls)
+    assert _ok(api.agent.get(HEALTH))["items"] == []
+    assert len(forge.calls) == reads
