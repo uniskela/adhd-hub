@@ -57,6 +57,7 @@ async def test_agent_can_prepare_and_inspect_but_cannot_approve(sandbox):
     scan_id = scan["scan_id"]
     assert api.hub.wait_forge_job(scan["job_id"], timeout=5)["status"] == "done"
     scanned = await call("get_backlog_scan", scan_id=scan_id)
+    assert (await call("get_backlog_scan", scan_id=scan_id, cursor="")) == scanned
     [recommendation] = scanned["items"]
     number = recommendation["issue"]["identity"]["number"]
     assert scanned["scan"]["status"] == "completed"

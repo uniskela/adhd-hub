@@ -136,7 +136,7 @@ class BacklogService:
     def scan_page(self, scan_id, limit=50, cursor=None, kind=None, cluster=None):
         self.get_scan(scan_id)
         after = 0
-        if cursor is not None:
+        if cursor:
             try:
                 scope, raw = base64.b64decode(cursor, altchars=b"-_", validate=True).decode().split(":")
                 after = int(raw)
