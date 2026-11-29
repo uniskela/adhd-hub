@@ -177,6 +177,8 @@ class MigrationService:
                 | set(row.ai_protection_flags)
                 | set(item.protection_flags)
             )
+            if item.protection_override and scan.policy and not scan.policy.protect.allow_overrides:
+                raise OperationError("protection_overrides_disabled")
             if flags and item.disposition not in SAFE_DISPOSITIONS and not item.protection_override:
                 raise OperationError("protected_requires_override")
             if item.disposition != Disposition.skip and source.source_conflict:
@@ -255,7 +257,7 @@ class MigrationService:
     def _detach_manifest(self, plan_id, number):
         plan = self.backlog.get_plan(plan_id)
         scan = self.backlog.get_scan(plan.scan_id)
-        self.backlog._current_target(scan)
+        _, recovery_binding = self.backlog._recovery_target(scan)
         op = self.journal.local_operation(plan_id)
         if not op or op["status"] not in {"completed", "completed_with_failures", "cancelled"}:
             raise OperationError("local_operation_unfinished")
@@ -281,6 +283,7 @@ class MigrationService:
             "repository": scan.repository.model_dump(mode="json"),
             "repository_id": scan.repository_id,
             "items": [{"number": number, "preview": preview, "local_result": step["result"]}],
+            **recovery_binding,
         }
 
     @staticmethod
@@ -318,6 +321,8 @@ class MigrationService:
             raise OperationError("action_resolved")
         if payload.approval_hash != action.payload["approval_hash"]:
             raise OperationError("plan_stale")
+        with self.hub.store._conn() as conn:
+            self.journal.verify_plan(conn, manifest)
         if action.kind == PendingActionKind.backlog_detach:
             current = self._detach_manifest(manifest["plan_id"], manifest["items"][0]["number"])
         else:
@@ -502,7 +507,10 @@ class MigrationService:
                 return False
 
         try:
-            cfg = self._bind(plan, scan, local=step in {"snapshot", "persist"})
+            if step == "detach":
+                self.backlog._recovery_target(scan)
+            elif step != "verify":
+                cfg = self._bind(plan, scan, local=step in {"snapshot", "persist"})
         except BacklogError as exc:
             raise OperationError(exc.code) from None
 
@@ -611,7 +619,7 @@ class MigrationService:
 
         if step == "verify":
             with self.journal.owned(op_id, owner) as conn:
-                self.journal.verify_plan(conn, op["manifest"])
+                self.journal.verify_plan(conn, op["manifest"], check_policy=False)
                 result = self.journal.step(conn, op_id, number, "persist")["result"]
                 verify_local(conn, plan=plan, item=item, result=result)
                 event = self.journal._event(
@@ -630,7 +638,8 @@ class MigrationService:
 
         if step == "detach":
             with self.journal.owned(op_id, owner) as conn:
-                self.journal.verify_plan(conn, op["manifest"])
+                # An already approved recovery can finish after another policy edit.
+                self.journal.verify_plan(conn, op["manifest"], check_policy=False)
                 self._ensure_detachable(conn, plan.plan_id, number)
                 result = detach_local(
                     conn,

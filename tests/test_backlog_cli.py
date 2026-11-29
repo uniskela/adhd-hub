@@ -362,3 +362,41 @@ def test_retry_sends_operator_key_only_to_selected_operation(mock_hub, monkeypat
     assert json.loads(result.out) == {"operation_id": "operation"}
     assert "failed_retryable" in result.err
     assert KEY not in result.out + result.err
+
+
+def test_policy_edit_previews_then_saves_with_operator_confirmation(
+    mock_hub, monkeypatch, tmp_path, capsys
+):
+    path = tmp_path / "policy.json"
+    path.write_text('{"health":{"open_adhd_issue_threshold":12}}', encoding="utf-8")
+    calls = []
+
+    def handle(request):
+        assert request.url.path == "/api/projects/demo/backlog-policy"
+        calls.append(request.method)
+        if request.method == "GET":
+            assert "x-hub-backlog-approval" not in request.headers
+            return httpx.Response(
+                200, json={"version": 1, "health": {"open_adhd_issue_threshold": 20}}
+            )
+        assert request.method == "PUT"
+        assert request.headers["x-hub-backlog-approval"] == KEY
+        payload = json.loads(request.content)
+        assert payload["health"]["open_adhd_issue_threshold"] == 12
+        return httpx.Response(200, json=payload)
+
+    mock_hub(handle)
+    assert run("policy", "show", "demo", "--json") == 0
+    assert json.loads(capsys.readouterr().out)["health"]["open_adhd_issue_threshold"] == 20
+    command = ("policy", "edit", "demo", "--file", str(path), "--json")
+    assert run(*command) == 0
+    assert json.loads(capsys.readouterr().out)["dry_run"] is True
+    assert run(*command, "--apply") == 1
+    assert "terminal" in capsys.readouterr().err
+    assert calls == ["GET", "GET"]
+    confirm(monkeypatch)
+    assert run(*command, "--apply") == 0
+    result = capsys.readouterr()
+    assert json.loads(result.out)["health"]["open_adhd_issue_threshold"] == 12
+    assert KEY not in result.out + result.err
+    assert calls == ["GET", "GET", "GET", "PUT"]

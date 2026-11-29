@@ -401,11 +401,21 @@ async function askOperatorKey(title, body) {
   return key;
 }
 
-export async function openBacklog({ projectSlug: slug } = {}) {
+export async function openBacklog({ projectSlug: slug, scanId } = {}) {
   if (slug) session.projectSlug = slug;
   else if (state.projectFilter) session.projectSlug = state.projectFilter;
   showScreen("backlog");
   await detectAvailable();
+  if (scanId) {
+    const scan = await api(`/backlog/scans/${encodeURIComponent(scanId)}`);
+    if (scan.project_slug !== slug) throw new Error("This scan belongs to another project.");
+    const items = await loadScanItems(scanId);
+    clearTimeout(session.pollTimer);
+    Object.assign(session, {
+      scanId, scan, items, plan: null, preview: null, operationId: null, operation: null,
+      selectedIssue: null, phase: "local", step: "suggestions",
+    });
+  }
   paintShell();
   setStep(session.scan ? session.step : "overview");
 }
@@ -423,7 +433,7 @@ export async function startBacklogScan() {
   }
   const receipt = await api("/backlog/scans", {
     method: "POST",
-    body: JSON.stringify({ project_slug: slug, selector: "all_open" }),
+    body: JSON.stringify({ project_slug: slug }),
   });
   setMsg("Scanning repository…");
   await waitJob(receipt.job_id);
@@ -701,6 +711,116 @@ function applyFiltersFromForm() {
   paintScan();
 }
 
+async function loadBacklogHealth() {
+  const rows = $("backlog-health-rows");
+  if (!rows) return;
+  try {
+    const { items } = await api("/backlog/health");
+    rows.replaceChildren(...items.map((item) => {
+      const row = document.createElement("div");
+      row.className = "setting";
+      const text = document.createElement("p");
+      text.className = "hint";
+      text.textContent = `${item.project_slug} · ${item.summary}`;
+      const actions = document.createElement("div");
+      actions.className = "setting-actions";
+      const review = document.createElement("button");
+      review.type = "button";
+      review.className = "ghost";
+      review.textContent = "Review backlog";
+      review.addEventListener("click", () =>
+        openBacklog({ projectSlug: item.project_slug, scanId: item.scan_id })
+          .catch((err) => setMsg(err.message, { error: true }))
+      );
+      const dismiss = document.createElement("button");
+      dismiss.type = "button";
+      dismiss.className = "ghost";
+      dismiss.textContent = "Not now";
+      dismiss.addEventListener("click", async () => {
+        dismiss.disabled = true;
+        try {
+          await api(`/backlog/health/${encodeURIComponent(item.project_slug)}/snooze`, { method: "POST" });
+          await loadBacklogHealth();
+          $("btn-backlog-open")?.focus();
+        } catch (error) {
+          setMsg(error.message, { error: true });
+          dismiss.disabled = false;
+        }
+      });
+      actions.append(review, dismiss);
+      row.append(text, actions);
+      return row;
+    }));
+    rows.hidden = !items.length;
+  } catch (_) {
+    rows.hidden = true;
+  }
+}
+
+function policyEndpoint(slug) {
+  return `/projects/${encodeURIComponent(slug)}/backlog-policy`;
+}
+
+async function loadProjectPolicy() {
+  const picker = $("backlog-policy-project");
+  const slug = picker.value;
+  $("backlog-policy-editor").hidden = true;
+  $("backlog-policy-status").textContent = "";
+  if (!slug) return;
+  try {
+    const policy = await api(policyEndpoint(slug));
+    if (picker.value !== slug) return;
+    $("backlog-policy-json").value = JSON.stringify(policy, null, 2);
+    $("backlog-policy-editor").hidden = false;
+  } catch (error) {
+    if (picker.value === slug) $("backlog-policy-status").textContent = error.message;
+  }
+}
+
+async function loadPolicyProjects() {
+  const picker = $("backlog-policy-project");
+  const selection = picker.value || state.projectFilter;
+  const projects = await api("/projects");
+  picker.replaceChildren(
+    new Option("Choose a project", ""),
+    ...projects.filter((project) => !project.archived_at && project.forge_connection_profile_id)
+      .map((project) => new Option(project.title || project.slug, project.slug)),
+  );
+  if (selection && [...picker.options].some((option) => option.value === selection)) {
+    picker.value = selection;
+  }
+  await loadProjectPolicy();
+}
+
+async function saveProjectPolicy() {
+  const picker = $("backlog-policy-project");
+  const slug = picker.value;
+  const editor = $("backlog-policy-json");
+  const original = editor.value;
+  const status = $("backlog-policy-status");
+  let policy;
+  try {
+    policy = JSON.parse(original);
+  } catch (_) {
+    status.textContent = "Enter valid policy JSON.";
+    return;
+  }
+  const key = await askOperatorKey("Save backlog policy?", `This changes the policy for ${slug}.`);
+  if (!key || picker.value !== slug || editor.value !== original) return;
+  try {
+    const saved = await api(policyEndpoint(slug), {
+      method: "PUT", body: JSON.stringify(policy), headers: { "X-Hub-Backlog-Approval": key },
+    });
+    if (picker.value === slug && editor.value === original) {
+      editor.value = JSON.stringify(saved, null, 2);
+      status.textContent = "Policy saved. Scan again for updated recommendations.";
+    }
+    await loadBacklogHealth();
+  } catch (error) {
+    if (picker.value === slug) status.textContent = error.message;
+  }
+}
+
 export function bindBacklog() {
   const view = root();
   if (!view || view.dataset.bound === "1") return;
@@ -735,6 +855,14 @@ export function bindBacklog() {
   $("btn-backlog-approve-remote")?.addEventListener("click", () =>
     submitAndApprove("remote").catch((err) => setMsg(err.message, { error: true }))
   );
+  $("tab-forge")?.addEventListener("click", loadBacklogHealth);
+  $("backlog-policy")?.addEventListener("toggle", (event) => {
+    if (event.currentTarget.open) loadPolicyProjects().catch((error) => {
+      $("backlog-policy-status").textContent = error.message;
+    });
+  });
+  $("backlog-policy-project")?.addEventListener("change", loadProjectPolicy);
+  $("btn-save-backlog-policy")?.addEventListener("click", saveProjectPolicy);
   $("btn-backlog-open")?.addEventListener("click", () =>
     openBacklog({ projectSlug: state.projectFilter }).catch((err) => setMsg(err.message, { error: true }))
   );
@@ -761,5 +889,6 @@ export async function refreshBacklogAvailability() {
   document.querySelectorAll("[data-backlog-enabled]").forEach((el) => {
     el.hidden = !available;
   });
+  if (available) await loadBacklogHealth();
   return available;
 }

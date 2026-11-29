@@ -99,7 +99,10 @@ def main():
                 ("learning", "Learning corner", None),
                 ("home", "Little life admin", None),
             ]:
-                seed("/projects", {"slug": slug, "title": title, "repo_url": project_repo})
+                project = {"slug": slug, "title": title, "repo_url": project_repo}
+                if slug == "my-website":
+                    project["forge_connection_profile_id"] = "browser-fixture"
+                seed("/projects", project)
             # A reminder that is already due shows as a Gentle check on Now.
             seed(
                 "/reminders",
@@ -568,8 +571,38 @@ def main():
                 expect(page.locator("#settings-preferences #ai_enabled")).to_have_count(0)
                 expect(page.locator("#ai-backlog-setting")).to_be_visible()
                 page.screenshot(path=str(screenshots / "settings-connections.png"), full_page=True)
+                page.route(
+                    "**/api/backlog/health",
+                    lambda route: route.fulfill(json={"items": [{
+                        "project_slug": "my-website",
+                        "scan_id": "browser-fixture",
+                        "summary": "Possible overlap affects 2 issues.",
+                    }]}),
+                    times=1,
+                )
                 page.get_by_role("tab", name="Issue sync", exact=True).click()
                 expect(page.locator("#btn-backlog-open")).to_be_visible()
+                health = page.locator("#backlog-health-rows")
+                expect(health).to_contain_text("Possible overlap affects 2 issues.")
+                health.get_by_role("button", name="Not now").click()
+                expect(health).to_be_hidden()
+                page.get_by_text("Project backlog policy", exact=True).click()
+                picker = page.locator("#backlog-policy-project")
+                expect(picker.locator('option[value="my-website"]')).to_be_attached()
+                picker.select_option("my-website")
+                editor = page.locator("#backlog-policy-json")
+                expect(editor).to_be_visible()
+                policy = json.loads(editor.input_value())
+                policy["health"]["open_adhd_issue_threshold"] = 12
+                editor.fill(json.dumps(policy))
+                page.get_by_role("button", name="Save backlog policy").click()
+                expect(page.locator("#confirm-dialog")).to_be_visible()
+                page.locator("#backlog-operator-key").fill(env["ADHD_HUB_BACKLOG_OPERATOR_KEY"])
+                page.locator("#confirm-yes").click()
+                expect(page.locator("#backlog-policy-status")).to_contain_text("Policy saved")
+                assert api_call("GET", "/projects/my-website/backlog-policy")["health"][
+                    "open_adhd_issue_threshold"
+                ] == 12
                 page.locator("#btn-backlog-open").click()
                 expect(page.locator("#backlog-view")).to_be_visible()
                 expect(page.locator("#backlog-wizard-nav .backlog-wizard")).to_be_visible()

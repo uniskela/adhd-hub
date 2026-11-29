@@ -12,7 +12,15 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from adhd_hub.backlog.models import Continuity, ProtectionFlag, Repository, ScanItem, ScanSummary
+from adhd_hub.backlog.models import (
+    MAX_SCAN_PAGES,
+    BacklogPolicy,
+    Continuity,
+    ProtectionFlag,
+    Repository,
+    ScanItem,
+    ScanSummary,
+)
 from adhd_hub.forge.board_sync import STATUS_END, STATUS_START, BoardForgeSync
 from adhd_hub.forge.config import ForgeConfig, ForgeProvider
 from adhd_hub.forge.repo_sync import (
@@ -27,7 +35,6 @@ from adhd_hub.models import Thread
 from adhd_hub.overlap import normalize_goal
 from adhd_hub.work_identity import ExternalIdentity, normalize_external_identity
 
-_MAX_PAGES = 10
 _DETAIL_PAGES = 3
 _DETAIL_REQUEST_LIMIT = 100
 _MAX_WAIT_SECONDS = 5
@@ -96,8 +103,25 @@ def repository_for(cfg: ForgeConfig) -> Repository:
     )
 
 
-def trusted_authors(cfg: ForgeConfig) -> set[str]:
-    return {login.strip().casefold() for login in cfg.board_inbox_authors if login.strip()}
+def trusted_authors(cfg: ForgeConfig, policy: BacklogPolicy | None = None) -> set[str]:
+    authors = {login.strip().casefold() for login in cfg.board_inbox_authors if login.strip()}
+    if policy and policy.trusted_authors is not None:
+        authors.intersection_update(login.casefold() for login in policy.trusted_authors)
+    return authors
+
+
+def handoff_prefix(title: str, policy: BacklogPolicy | None) -> str:
+    if policy is None:
+        return title[:6] if BoardForgeSync.title_matches_inbox_prefix(title) else ""
+    return max(
+        (
+            title[: len(prefix)]
+            for prefix in policy.scan.eligible_title_prefixes
+            if title[: len(prefix)].casefold() == prefix.casefold()
+        ),
+        key=len,
+        default="",
+    )
 
 
 def _retry_delay(response: httpx.Response) -> int | None:
@@ -270,7 +294,7 @@ def forge_authored_body(body: str) -> str:
     return before
 
 
-def issue_data(raw: dict, cfg: ForgeConfig, repo: Repository):
+def issue_data(raw: dict, cfg: ForgeConfig, repo: Repository, policy: BacklogPolicy | None = None):
     if type(raw.get("number")) is not int or not 0 < raw["number"] < 2**63:
         raise ScanReadError("invalid_payload")
     embedded = raw.get("repository")
@@ -323,11 +347,15 @@ def issue_data(raw: dict, cfg: ForgeConfig, repo: Repository):
         }
     )
     author = _login(raw)
-    trusted = author in trusted_authors(cfg)
+    trusted = author in trusted_authors(cfg, policy)
     title = snap.title[:500]
-    hub_labels = {label.casefold() for label in cfg.issue_labels}
-    inbox_match = BoardForgeSync.title_matches_inbox_prefix(title) or bool(
-        hub_labels.intersection(snap.labels)
+    eligible_labels = (
+        policy.scan.eligible_labels
+        if policy and policy.scan.eligible_labels is not None
+        else cfg.issue_labels
+    )
+    inbox_match = bool(handoff_prefix(title, policy)) or any(
+        label.casefold() in snap.labels for label in eligible_labels
     )
     flags = []
     if not trusted:
@@ -417,7 +445,7 @@ def scan_repository(
 ) -> ScanResult:
     found = ScanResult()
     cfg = reader.cfg
-    trusted = trusted_authors(cfg)
+    trusted = trusted_authors(cfg, scan.policy)
     login = cfg.forge_account_login.strip().casefold()
     assignees: dict[int, tuple[str, ...]] = {}
     terminal_errors = {"cancelled", "deadline", "rate_limited"}
@@ -429,7 +457,14 @@ def scan_repository(
                 raise ScanReadError("assigned_to_me_login_unavailable")
         if scan.selector == "adhd_inbox" and (not cfg.board_inbox_enabled or not trusted):
             raise ScanReadError("board_inbox_authors_required")
-        selected_labels = {value.strip().casefold() for value in cfg.issue_import_labels}
+        scan_policy = scan.policy.scan if scan.policy else None
+        labels = (
+            scan_policy.labels
+            if scan_policy and scan_policy.labels is not None
+            else cfg.issue_import_labels
+        )
+        selected_labels = {value.strip().casefold() for value in labels}
+        max_pages = scan_policy.max_pages if scan_policy else MAX_SCAN_PAGES
         items = {}
         invalid_issue_payload = False
         for response, size in iter_issue_pages(
@@ -443,7 +478,7 @@ def scan_repository(
                 try:
                     if not isinstance(raw, dict):
                         raise ScanReadError("invalid_payload")
-                    item, snap = issue_data(raw, cfg, scan.repository)
+                    item, snap = issue_data(raw, cfg, scan.repository, scan.policy)
                 except (ScanReadError, TypeError, ValueError, OverflowError):
                     invalid_issue_payload = True
                     found.error = found.error or ScanReadError("invalid_issue_payload")
@@ -477,8 +512,9 @@ def scan_repository(
             if not more_pages(response, len(raw_page), size):
                 found.listing_complete = not invalid_issue_payload
                 break
-            if found.pages_read == _MAX_PAGES:
+            if found.pages_read == max_pages:
                 found.truncated = True
+                break
     except ScanReadError as exc:
         found.error = exc
 

@@ -766,6 +766,18 @@
                     </div>
                     <div class="setting-actions"><button type="button" class="primary" id="btn-backlog-open">Open backlog</button></div>
                   </div>
+                  <div id="backlog-health-rows" hidden></div>
+                  <details class="setting setting-advanced" id="backlog-policy">
+                    <summary>Project backlog policy</summary>
+                    <label>Project <select id="backlog-policy-project"></select></label>
+                    <div id="backlog-policy-editor" hidden>
+                      <label>Policy JSON <textarea id="backlog-policy-json" rows="12" spellcheck="false"></textarea></label>
+                      <div class="setting-actions">
+                        <button type="button" class="primary" id="btn-save-backlog-policy">Save backlog policy</button>
+                      </div>
+                    </div>
+                    <p class="hint" id="backlog-policy-status" aria-live="polite"></p>
+                  </details>
                 </div>
                 <div class="settings-card">
                   <div class="setting">

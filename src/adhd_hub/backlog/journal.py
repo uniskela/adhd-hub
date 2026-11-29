@@ -72,7 +72,7 @@ class Journal:
             yield conn
 
     @staticmethod
-    def verify_plan(conn, manifest):
+    def verify_plan(conn, manifest, *, check_policy=True):
         row = conn.execute(
             "SELECT version,draft FROM backlog_plans WHERE id = ?", (manifest["plan_id"],)
         ).fetchone()
@@ -80,6 +80,25 @@ class Journal:
             raise OperationError("plan_stale")
         draft = DraftPlan.model_validate_json(row["draft"])
         if digest(draft.model_dump(mode="json", exclude={"state"})) != manifest["plan_token"]:
+            raise OperationError("plan_stale")
+        if not check_policy:
+            return
+        revisions = conn.execute(
+            """SELECT json_extract(scans.summary, '$.policy_revision') AS scanned,
+                      policies.revision AS current
+               FROM backlog_scans scans LEFT JOIN backlog_policies policies
+                   ON policies.project_slug = ?
+               WHERE scans.id = ?""",
+            (draft.project_slug, draft.scan_id),
+        ).fetchone()
+        if revisions is None:
+            raise OperationError("plan_stale")
+        approved_revision = revisions["scanned"]
+        if manifest["phase"] in {"detach", "reopen"}:
+            approved_revision = manifest.get("recovery_policy_revision", approved_revision)
+        elif manifest["phase"] == "remote":
+            approved_revision = manifest.get("remote_policy_revision", approved_revision)
+        if approved_revision != revisions["current"]:
             raise OperationError("plan_stale")
 
     @staticmethod

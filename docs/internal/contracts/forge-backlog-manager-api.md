@@ -22,8 +22,8 @@ suggestions** under Settings → AI helpers. Set
 `ADHD_HUB_BACKLOG_AI_PROJECTS='["project-slug"]'` at startup. Also include the
 project in `ADHD_HUB_BACKLOG_AI_PRIVATE_PROJECTS` to permit sending issue
 excerpts from its private repository. Both lists are empty by default.
-Unknown visibility requires the private opt-in. Project policy editing is
-scheduled for FBM-06.
+Unknown visibility requires the private opt-in. A saved project policy can
+narrow these permissions.
 
 ## Scans and items
 
@@ -117,6 +117,22 @@ contain `schema_version: 1` and either the requested data or a machine-readable
 [public tool contract](../../public/mcp-tool-contract.md#forge-backlog-manager).
 The CLI uses the existing saved device session and the interactive REST operator
 gate.
+
+## Policy and health
+
+`GET /api/projects/{slug}/backlog-policy` reads the effective defaults or saved
+project policy. `PUT` accepts the full versioned policy and requires an
+interactive operator session with `X-Hub-Backlog-Approval`. A changed policy
+invalidates earlier pending approvals, even if the settings are changed back.
+Fresh recovery approval remains available against the same repository after
+its normal source and conflict checks.
+
+`GET /api/backlog/health` returns `{schema_version, items}` from completed
+local scans, optionally filtered by `project_slug`.
+`POST /api/backlog/health/{slug}/snooze` suppresses the recommendation until
+the returned timestamp. MCP exposes the read-only `get_backlog_policy` and
+`backlog_health` tools. The existing session digest can include a single
+optional `backlog_health` object when a scoped recommendation is due.
 
 ## Contract fixtures
 

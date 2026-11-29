@@ -42,3 +42,16 @@ def require_export(conn, verified_at):
         except (OSError, ValueError, TypeError, KeyError):
             pass
     raise OperationError("backlog_backup_required", status="failed_permanent")
+
+
+def policy_needs_export(db_path):
+    if not db_path.is_file():
+        return False
+    with closing(sqlite3.connect(db_path)) as conn:
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='backlog_policies'"
+        ).fetchone():
+            return False
+        return conn.execute(
+            "SELECT 1 FROM backlog_policies WHERE json_extract(policy,'$.remote.require_backup')=1"
+        ).fetchone() is not None

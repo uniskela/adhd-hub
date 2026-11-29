@@ -77,10 +77,12 @@ def cmd_export(args: argparse.Namespace) -> int:
 
     passphrase = args.passphrase or None
     out = Path(args.output)
-    from adhd_hub.backlog.backup_evidence import record_export
+    from adhd_hub.backlog.backup_evidence import policy_needs_export, record_export
     from adhd_hub.backlog.journal import stamp
 
-    track = bool(settings.backlog_require_backup_projects) and settings.db_path.is_file()
+    track = settings.db_path.is_file() and (
+        bool(settings.backlog_require_backup_projects) or policy_needs_export(settings.db_path)
+    )
     consistent = settings.backlog_enabled or track
     with backlog_storage_guard(settings.data_dir) if consistent else nullcontext():
         cutoff = stamp() if track else None

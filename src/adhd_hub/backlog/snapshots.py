@@ -205,7 +205,7 @@ def capture_snapshot(
         raw = reader.issue(number)
         if raw.get("number") != number or _remote_id(raw.get("id")) is None:
             raise ScanReadError("source_changed")
-        issue, _ = issue_data(raw, reader.cfg, scan.repository)
+        issue, _ = issue_data(raw, reader.cfg, scan.repository, scan.policy)
         raw_hash = _fingerprint(raw)
     except (TypeError, ValueError, RecursionError, OverflowError):
         raise ScanReadError("invalid_snapshot_source") from None
@@ -248,7 +248,7 @@ def capture_snapshot(
         if after_hash != raw_hash or after_repository_id != repository_id:
             raise ScanReadError("source_changed")
 
-    trusted = trusted_authors(reader.cfg)
+    trusted = trusted_authors(reader.cfg, scan.policy)
     if any(_login(row) not in trusted for row in comments.values()):
         flags.add(ProtectionFlag.external_participants)
     if any(_event_name(row) in {"pin", "pinned"} for row in timeline):

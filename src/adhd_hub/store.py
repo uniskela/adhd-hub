@@ -2641,6 +2641,10 @@ class Store:
                     "UPDATE progress_notes SET project_slug = ? WHERE project_slug = ?",
                     (new, old),
                 )
+                conn.execute(
+                    "UPDATE backlog_policies SET project_slug = ? WHERE project_slug = ?",
+                    (new, old),
+                )
                 conn.execute("DELETE FROM projects WHERE slug = ?", (old,))
             out = conn.execute("SELECT * FROM projects WHERE slug = ?", (new,)).fetchone()
         assert out is not None

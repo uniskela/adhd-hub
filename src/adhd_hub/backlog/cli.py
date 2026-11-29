@@ -9,11 +9,13 @@ import re
 import sys
 import time
 import warnings
+from pathlib import Path
 from urllib.parse import quote
 
 import httpx
+from pydantic import ValidationError
 
-from adhd_hub.backlog.models import Disposition, IssueKind
+from adhd_hub.backlog.models import BacklogPolicy, Disposition, IssueKind
 from adhd_hub.connect import resolve_hub_url
 from adhd_hub.connect_login import load_saved_token
 from adhd_hub.mcp_probe import validate_mcp_url
@@ -304,6 +306,28 @@ def _sources(client, args):
     return _request(client, "GET", f"threads/{_id(args.thread_id)}/sources")
 
 
+def _policy(client, args):
+    path = f"projects/{_id(args.project)}/backlog-policy"
+    if args.policy_command == "show":
+        return _request(client, "GET", path)
+    try:
+        with args.file.open(encoding="utf-8") as stream:
+            raw = stream.read(131_073)
+        if len(raw) > 131_072:
+            raise BacklogCliError("The policy file must be at most 128 KiB.")
+        updated = BacklogPolicy.model_validate_json(raw).model_dump(mode="json")
+    except OSError:
+        raise BacklogCliError("Could not read the policy file.") from None
+    except (ValidationError, UnicodeError):
+        raise BacklogCliError("Enter a valid backlog policy JSON file.") from None
+    current = _request(client, "GET", path)
+    preview = {"project_slug": args.project, "current": current, "proposed": updated}
+    if not args.apply:
+        return {"dry_run": True, **preview}
+    key = _confirm(preview, args.project, action="save this backlog policy")
+    return _request(client, "PUT", path, data=updated, approval=key)
+
+
 def _run(args):
     try:
         if (args.backlog_command == "approve" or getattr(args, "apply", False)) and not (
@@ -460,3 +484,14 @@ def register_backlog_cli(subparsers):
     command("sources", _sources, "Show a thread's source links and snapshots").add_argument(
         "thread_id"
     )
+
+    policy = command("policy", _policy, "Inspect or edit project backlog policy")
+    policy_commands = policy.add_subparsers(dest="policy_command", required=True)
+    show_policy = policy_commands.add_parser("show", help="Read the current policy")
+    edit_policy = policy_commands.add_parser("edit", help="Preview a policy replacement")
+    for leaf in (show_policy, edit_policy):
+        leaf.add_argument("project", help="Project slug")
+        leaf.add_argument("--hub", default=argparse.SUPPRESS, help="Hub base URL")
+        leaf.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    edit_policy.add_argument("--file", type=Path, required=True, help="Proposed policy JSON")
+    edit_policy.add_argument("--apply", action="store_true", help="Confirm and save")

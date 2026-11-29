@@ -52,11 +52,14 @@ consolidation.
 | Prepare or inspect a draft | `draft_backlog_plan`, `get_backlog_plan`, `update_backlog_plan_item`, `preview_backlog_plan` |
 | Ask an operator to apply locally | `request_backlog_plan_apply` |
 | Read the journal or preview recovery | `get_backlog_operation`, `backlog_history`, `thread_sources`, `preview_backlog_recovery` |
+| Inspect project defaults or saved scan health | `get_backlog_policy`, `backlog_health` |
 
 Scan creation queues read-only forge requests. Recovery preview can read current
 forge state. The preparation tools save only a draft or pending action.
 Approval, protection overrides, provider calls for AI, remote submissions and
-retry or recovery execution stay on the operator surface. See
+retry or recovery execution stay on the operator surface. Policy reads and
+health use stored configuration and scan evidence. A project-scoped session
+digest may include an optional `backlog_health` recommendation. See
 [Forge backlog migration](forge-backlog-migration.md).
 
 ## Output compatibility

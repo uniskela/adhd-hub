@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import base64
 import logging
-import re
 from collections import Counter
 from datetime import UTC, datetime
 from threading import Lock
@@ -15,6 +14,8 @@ from adhd_hub.backlog.ai_recommend import recommend_with_ai
 from adhd_hub.backlog.classify import SAFE_DISPOSITIONS, classify
 from adhd_hub.backlog.models import (
     AiRequest,
+    BacklogAiPolicy,
+    BacklogPolicy,
     ClusterDestination,
     Disposition,
     DraftFields,
@@ -22,6 +23,7 @@ from adhd_hub.backlog.models import (
     DraftPatch,
     DraftPlan,
     ExistingThread,
+    RemotePolicy,
     ScanPage,
     ScanRequest,
     ScanSummary,
@@ -29,6 +31,7 @@ from adhd_hub.backlog.models import (
 from adhd_hub.backlog.scanner import (
     ForgeReader,
     digest,
+    handoff_prefix,
     repository_for,
     scan_repository,
     trusted_authors,
@@ -80,37 +83,86 @@ class BacklogService:
             raise BacklogError(400, "forge_target_unresolved")
         return project, cfg, repository
 
-    def _policy_hash(self, project, cfg):
-        return digest(
-            {
-                "version": 1,
-                "profile": project.forge_connection_profile_id,
-                "api": cfg.api_root(),
-                "web": cfg.web_browse_root(),
-                "authors": sorted(trusted_authors(cfg)),
-                "inbox": cfg.board_inbox_enabled,
-                "hub_labels": sorted(cfg.issue_labels),
-                "select_labels": sorted(cfg.issue_import_labels),
-                "operator": cfg.forge_account_login,
-                "ai": project.slug in self.hub.settings.backlog_ai_projects,
-                "private": project.slug in self.hub.settings.backlog_ai_private_projects,
-            }
+    def _policy_project(self, project_slug):
+        project = self.hub.store.get_project(project_slug)
+        if not project or project.archived_at:
+            raise BacklogError(404, "project_not_found")
+        return project
+
+    def get_policy(self, project_slug: str) -> BacklogPolicy:
+        project = self._policy_project(project_slug)
+        _, policy = self.storage.policy(project.slug)
+        if policy is not None:
+            return policy
+        settings = self.hub.settings
+        return BacklogPolicy(
+            remote=RemotePolicy(
+                allow_close=project.slug in settings.backlog_remote_projects,
+                require_backup=project.slug in settings.backlog_require_backup_projects,
+            ),
+            ai=BacklogAiPolicy(
+                allowed=project.slug in settings.backlog_ai_projects,
+                private_repo_content=project.slug in settings.backlog_ai_private_projects,
+            ),
         )
+
+    def put_policy(self, project_slug: str, policy: BacklogPolicy) -> BacklogPolicy:
+        project = self._policy_project(project_slug)
+        cfg = self.hub.forge_config(project.slug)
+        proposed_authors = {author.casefold() for author in policy.trusted_authors or []}
+        if not proposed_authors.issubset(trusted_authors(cfg)):
+            raise BacklogError(422, "trusted_authors_outside_inbox_allowlist")
+        if not self.storage.put_policy(project.slug, policy):
+            raise BacklogError(404, "project_not_found")
+        return policy
+
+    def _policy_hash(self, project, cfg, revision):
+        settings = self.hub.settings
+        policy = {
+            "version": 1,
+            "profile": project.forge_connection_profile_id,
+            "api": cfg.api_root(),
+            "web": cfg.web_browse_root(),
+            "authors": sorted(trusted_authors(cfg)),
+            "inbox": cfg.board_inbox_enabled,
+            "hub_labels": sorted(cfg.issue_labels),
+            "select_labels": sorted(cfg.issue_import_labels),
+            "operator": cfg.forge_account_login,
+            "ai": project.slug in settings.backlog_ai_projects,
+            "private": project.slug in settings.backlog_ai_private_projects,
+        }
+        if revision:
+            policy.update(
+                revision=revision,
+                remote=project.slug in settings.backlog_remote_projects,
+                require_backup=project.slug in settings.backlog_require_backup_projects,
+            )
+        return digest(policy)
 
     def create_scan(self, request: ScanRequest):
         project, cfg, repo = self._target(request.project_slug)
-        if request.selector == "adhd_inbox" and (
-            not cfg.board_inbox_enabled or not trusted_authors(cfg)
+        revision, policy = self.storage.policy(project.slug)
+        selector = request.selector
+        include_closed = request.include_closed
+        if policy:
+            if "selector" not in request.model_fields_set:
+                selector = policy.scan.selector
+            if "include_closed" not in request.model_fields_set:
+                include_closed = policy.scan.include_closed
+        if selector == "adhd_inbox" and (
+            not cfg.board_inbox_enabled or not trusted_authors(cfg, policy)
         ):
             raise BacklogError(400, "board_inbox_authors_required")
         scan = ScanSummary(
             scan_id=uuid4().hex,
             project_slug=project.slug,
             repository=repo,
-            include_closed=request.include_closed,
-            selector=request.selector,
+            include_closed=include_closed,
+            selector=selector,
             status="queued",
-            policy_hash=self._policy_hash(project, cfg),
+            policy_hash=self._policy_hash(project, cfg, revision),
+            policy_revision=revision,
+            policy=policy,
             created_at=datetime.now(UTC),
         )
         if not self.storage.add_scan(scan, digest(repo.model_dump())):
@@ -151,14 +203,31 @@ class BacklogService:
             next_cursor = base64.urlsafe_b64encode(f"{scan_id}:{number}".encode()).decode()
         return ScanPage(items=rows[:limit], next_cursor=next_cursor)
 
-    def _current_target(self, scan):
+    def _matching_target(self, scan):
         try:
             project, cfg, repo = self._target(scan.project_slug)
         except BacklogError:
             raise BacklogError(409, "stale_snapshot") from None
-        if repo != scan.repository or self._policy_hash(project, cfg) != scan.policy_hash:
+        if repo != scan.repository:
             raise BacklogError(409, "stale_snapshot")
         return project, cfg
+
+    def _current_target(self, scan):
+        project, cfg = self._matching_target(scan)
+        revision, _ = self.storage.policy(project.slug)
+        if self._policy_hash(project, cfg, revision) != scan.policy_hash:
+            raise BacklogError(409, "stale_snapshot")
+        return project, cfg
+
+    def _recovery_target(self, scan):
+        project, cfg = self._matching_target(scan)
+        revision, _ = self.storage.policy(project.slug)
+        policy_hash = self._policy_hash(project, cfg, revision)
+        if revision != scan.policy_revision:
+            return cfg, {"recovery_policy_revision": revision, "recovery_policy_hash": policy_hash}
+        if policy_hash != scan.policy_hash:
+            raise BacklogError(409, "stale_snapshot")
+        return cfg, {}
 
     def _find_thread(self, identity):
         return self.hub.store.get_thread_by_external_identity(
@@ -232,7 +301,10 @@ class BacklogService:
                 scan.error_code = result.error.code
                 scan.retry_after_seconds = result.error.retry_after
             items = classify(
-                result.items, now=scan.started_at, local_threads=self._local_threads(project)
+                result.items,
+                now=scan.started_at,
+                local_threads=self._local_threads(project),
+                policy=scan.policy,
             )
             scan.issue_count = len(items)
             scan.counts_by_kind = dict(Counter(item.issue.kind for item in items))
@@ -270,10 +342,13 @@ class BacklogService:
             ai.is_active()
             and ai.backlog_suggestions
             and scan.project_slug in self.hub.settings.backlog_ai_projects
-            and (
-                not scan.private
-                or scan.project_slug in self.hub.settings.backlog_ai_private_projects
-            )
+            and (scan.policy is None or scan.policy.ai.allowed)
+            and (not scan.private or self._ai_private_allowed(scan))
+        )
+
+    def _ai_private_allowed(self, scan):
+        return scan.project_slug in self.hub.settings.backlog_ai_private_projects and (
+            scan.policy is None or scan.policy.ai.private_repo_content
         )
 
     def create_ai_job(self, scan_id, request: AiRequest):
@@ -350,8 +425,7 @@ class BacklogService:
                     active=active,
                     secrets=secrets,
                     client=ai_http,
-                    private_allowed=scan.project_slug
-                    in self.hub.settings.backlog_ai_private_projects,
+                    private_allowed=self._ai_private_allowed(scan),
                 )
         except BacklogError as exc:
             final_status = exc.code
@@ -380,22 +454,27 @@ class BacklogService:
             flags = sorted(set(item.issue.protection_flags) | set(item.ai_protection_flags))
             disposition = item.deterministic.disposition
             if flags and disposition not in SAFE_DISPOSITIONS:
+                disposition = (
+                    scan.policy.protect.protected_default if scan.policy else Disposition.skip
+                )
+            destination = (
+                item.deterministic.destination if disposition == item.deterministic.disposition
+                else None
+            )
+            if disposition == Disposition.reference and destination is None:
                 disposition = Disposition.skip
+            title = item.issue.title
+            prefix = handoff_prefix(title, scan.policy) or handoff_prefix(title, None)
             plan_items.append(
                 DraftItem(
                     issue_number=item.issue.identity.number,
                     source_revision=item.issue.source_revision,
                     disposition=disposition,
-                    destination=(
-                        item.deterministic.destination if disposition != Disposition.skip else None
-                    ),
+                    destination=destination,
                     protection_flags=flags,
                     proposed_fields=DraftFields(
                         **item.issue.structured.model_dump(),
-                        title=re.sub(
-                            r"^\[adhd\]\s*", "", item.issue.title, flags=re.IGNORECASE
-                        ).strip()[:120]
-                        or None,
+                        title=title.removeprefix(prefix).strip()[:120] or None,
                     ),
                     ai_status=item.ai_status,
                     ai=item.ai,
@@ -486,9 +565,13 @@ class BacklogService:
                 )
                 if reason == "":
                     raise BacklogError(422, "override_reason_required")
+                if reason and scan.policy and not scan.policy.protect.allow_overrides:
+                    raise BacklogError(422, "protection_overrides_disabled")
                 item.protection_override = reason
             if item.disposition == Disposition.skip:
                 item.destination = None
+            if scan.policy and item.disposition not in scan.policy.modes_allowed:
+                raise BacklogError(422, "mode_not_allowed")
             if (
                 item.protection_flags
                 and item.disposition not in SAFE_DISPOSITIONS

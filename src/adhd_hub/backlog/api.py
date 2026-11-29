@@ -10,6 +10,7 @@ from adhd_hub.backlog.local_apply import LocalApplyError
 from adhd_hub.backlog.models import (
     VERSION,
     AiRequest,
+    BacklogPolicy,
     CancelReceipt,
     DraftPatch,
     DraftPlan,
@@ -39,6 +40,27 @@ def _call(operation, *args):
         raise HTTPException(status, exc.code) from None
     except KeyError:
         raise HTTPException(404, "backlog_record_not_found") from None
+
+
+def build_backlog_policy_router(backlog: BacklogService, auth_dep) -> APIRouter:
+    router = APIRouter(dependencies=[Depends(auth_dep)])
+
+    def operator(request: Request):
+        require_backlog_operator(request, backlog.hub.settings)
+
+    @router.get("/projects/{project_slug}/backlog-policy", response_model=BacklogPolicy)
+    def get_policy(project_slug: str):
+        return _call(backlog.get_policy, project_slug)
+
+    @router.put(
+        "/projects/{project_slug}/backlog-policy",
+        dependencies=[Depends(operator)],
+        response_model=BacklogPolicy,
+    )
+    def put_policy(project_slug: str, policy: BacklogPolicy):
+        return _call(backlog.put_policy, project_slug, policy)
+
+    return router
 
 
 def build_backlog_router(backlog: BacklogService, auth_dep) -> APIRouter:
