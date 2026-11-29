@@ -509,7 +509,7 @@ class MigrationService:
         try:
             if step == "detach":
                 self.backlog._recovery_target(scan)
-            else:
+            elif step != "verify":
                 cfg = self._bind(plan, scan, local=step in {"snapshot", "persist"})
         except BacklogError as exc:
             raise OperationError(exc.code) from None
@@ -619,7 +619,7 @@ class MigrationService:
 
         if step == "verify":
             with self.journal.owned(op_id, owner) as conn:
-                self.journal.verify_plan(conn, op["manifest"])
+                self.journal.verify_plan(conn, op["manifest"], check_policy=False)
                 result = self.journal.step(conn, op_id, number, "persist")["result"]
                 verify_local(conn, plan=plan, item=item, result=result)
                 event = self.journal._event(

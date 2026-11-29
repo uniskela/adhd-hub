@@ -457,6 +457,12 @@ class BacklogService:
                 disposition = (
                     scan.policy.protect.protected_default if scan.policy else Disposition.skip
                 )
+            destination = (
+                item.deterministic.destination if disposition == item.deterministic.disposition
+                else None
+            )
+            if disposition == Disposition.reference and destination is None:
+                disposition = Disposition.skip
             title = item.issue.title
             prefix = handoff_prefix(title, scan.policy) or handoff_prefix(title, None)
             plan_items.append(
@@ -464,11 +470,7 @@ class BacklogService:
                     issue_number=item.issue.identity.number,
                     source_revision=item.issue.source_revision,
                     disposition=disposition,
-                    destination=(
-                        item.deterministic.destination
-                        if disposition == item.deterministic.disposition
-                        else None
-                    ),
+                    destination=destination,
                     protection_flags=flags,
                     proposed_fields=DraftFields(
                         **item.issue.structured.model_dump(),

@@ -14,6 +14,8 @@ NAMES = {
     "backlog_history",
     "preview_backlog_recovery",
     "thread_sources",
+    "get_backlog_policy",
+    "backlog_health",
 }
 
 
@@ -37,6 +39,8 @@ async def test_enabled_backlog_catalog_is_agent_safe(sandbox):
     assert tools["preview_backlog_recovery"].annotations.open_world_hint
     assert not tools["scan_backlog"].annotations.read_only_hint
     assert "items" in tools["get_backlog_scan"].output_schema["properties"]
+    assert "policy" in tools["get_backlog_policy"].output_schema["properties"]
+    assert "backlog_health" in tools["session_digest"].output_schema["properties"]
 
 
 async def test_agent_can_prepare_and_inspect_but_cannot_approve(sandbox):
@@ -66,6 +70,8 @@ async def test_agent_can_prepare_and_inspect_but_cannot_approve(sandbox):
         "error"
     ] == "invalid_cursor"
     assert (await call("backlog_history", project_slug="demo"))["operations"] == []
+    assert (await call("get_backlog_policy", project_slug="demo"))["policy"]["version"] == 1
+    assert (await call("backlog_health", project_slug="demo"))["items"][0]["scan_id"] == scan_id
 
     draft = (await call("draft_backlog_plan", scan_id=scan_id))["plan"]
     plan_id = draft["plan_id"]

@@ -1308,6 +1308,9 @@ def build_mcp(service: HubService) -> MCPServer:
         step. Respect explicit temporary overrides; no forced shutdown or strict
         Continuity Guard is required. Disabled Clock-Off adds no work restrictions.
 
+        May include one `backlog_health` recommendation for the project based on
+        its completed local scan. The value is advisory and rate-limited.
+
         Includes a `guidance` object (expected versions + last local verification
         status). The Hub cannot inspect the client's checkout — run
         `adhd-hub doctor --project` locally (or call `report_guidance_health`

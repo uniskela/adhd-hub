@@ -139,12 +139,9 @@ class RemoteReconciliation:
         return cfg, {}
 
     def _require_backup(self, plan, phase, policy):
-        return (
-            phase == "remote"
-            and (
-                plan.project_slug in self.hub.settings.backlog_require_backup_projects
-                or bool(policy and policy.remote.require_backup)
-            )
+        return phase == "remote" and (
+            plan.project_slug in self.hub.settings.backlog_require_backup_projects
+            or bool(policy and policy.remote.require_backup)
         )
 
     def manifest(self, plan_id, numbers, *, recovery=False, refresh=None):
@@ -218,11 +215,13 @@ class RemoteReconciliation:
                 forge.check_write_scope()
                 label_ids = {
                     label: forge.lookup_label(label)
-                    for label in sorted({
-                        row["label"]
-                        for row in entries
-                        if "label" in row["writes"] or "unlabel" in row["writes"]
-                    })
+                    for label in sorted(
+                        {
+                            row["label"]
+                            for row in entries
+                            if "label" in row["writes"] or "unlabel" in row["writes"]
+                        }
+                    )
                 }
                 for entry in entries:
                     label = entry["label"]
@@ -361,8 +360,12 @@ class RemoteReconciliation:
             raise OperationError("snapshot_not_verified")
         return snapshot
 
-    def _boundaries(self, conn, op, plan, item, entry, step):
-        self.journal.verify_plan(conn, op["manifest"], check_policy=op["phase"] != "reopen")
+    def _boundaries(self, conn, op, plan, item, entry, step, *, readback=False):
+        self.journal.verify_plan(
+            conn,
+            op["manifest"],
+            check_policy=op["phase"] != "reopen" and not readback,
+        )
         action = conn.execute(
             "SELECT status,payload FROM pending_actions WHERE id=?", (op["action_id"],)
         ).fetchone()
@@ -374,10 +377,12 @@ class RemoteReconciliation:
             or digest(approval["manifest"]) != op["approval_hash"]
         ):
             raise OperationError("remote_approval_lost")
-        _, policy = self.backlog.storage.policy(plan.project_slug)
-        require_backup = self._require_backup(plan, op["phase"], policy)
-        if op["manifest"]["require_backup"] != require_backup:
-            raise OperationError("remote_policy_changed")
+        require_backup = False
+        if not readback:
+            _, policy = self.backlog.storage.policy(plan.project_slug)
+            require_backup = self._require_backup(plan, op["phase"], policy)
+            if op["manifest"]["require_backup"] != require_backup:
+                raise OperationError("remote_policy_changed")
         original = _local_receipt(
             conn,
             self.journal,
@@ -410,12 +415,21 @@ class RemoteReconciliation:
             with self.journal.owned(op_id, owner):
                 return False
 
-        cfg, _ = self._policy(plan, scan, recovery=op["phase"] == "reopen")
+        from adhd_hub.backlog.service import BacklogError
+
+        with self.journal.owned(op_id, owner) as conn:
+            result = self.journal.step(conn, op_id, number, step)["result"]
+            readback = step == "postcheck" or result.get("delivery") in _UNRESOLVED
+            before = self._boundaries(conn, op, plan, item, entry, step, readback=readback)
+        try:
+            if readback:
+                _, cfg = self.backlog._matching_target(scan)
+            else:
+                cfg, _ = self._policy(plan, scan, recovery=op["phase"] == "reopen")
+        except BacklogError as exc:
+            raise OperationError(exc.code) from None
         reader = ForgeReader(cfg, client, pulse)
         forge = RemoteForge(reader)
-        with self.journal.owned(op_id, owner) as conn:
-            before = self._boundaries(conn, op, plan, item, entry, step)
-            result = self.journal.step(conn, op_id, number, step)["result"]
         try:
             actor = _account(reader)
             if actor != op["manifest"]["actor"]:
@@ -549,7 +563,16 @@ class RemoteReconciliation:
     def _success(self, op, owner, plan, item, entry, step, snapshot, *, mutated=False):
         number = entry["number"]
         with self.journal.owned(op["id"], owner) as conn:
-            self._boundaries(conn, op, plan, item, entry, step)
+            # An existing write can be verified after a policy edit without approving another.
+            self._boundaries(
+                conn,
+                op,
+                plan,
+                item,
+                entry,
+                step,
+                readback=mutated or step == "postcheck",
+            )
             snapshot_id = save_snapshot(conn, snapshot)
             result = {"snapshot_id": snapshot_id, "mutated": mutated, "state": snapshot.issue.state}
             event = None

@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+from adhd_hub.backlog.health import backlog_health as health_recommendations
 from adhd_hub.backlog.journal import OperationError
 from adhd_hub.backlog.local_apply import LocalApplyError
 from adhd_hub.backlog.models import (
@@ -22,10 +23,12 @@ from adhd_hub.backlog.models import (
 from adhd_hub.backlog.scanner import ScanReadError
 from adhd_hub.backlog.service import BacklogError
 from adhd_hub.mcp_results import (
+    BacklogHealthResult,
     BacklogHistoryResult,
     BacklogOperationResult,
     BacklogPendingResult,
     BacklogPlanResult,
+    BacklogPolicyResult,
     BacklogPreviewResult,
     BacklogScanReceipt,
     BacklogScanResult,
@@ -237,3 +240,19 @@ def register_tools(mcp, backlog):
     ) -> BacklogSourcesResult:
         """Read a Hub thread's primary source and retained source associations."""
         return _result(lambda: migration.sources(thread_id))
+
+    @mcp.tool(annotations=_READ)
+    def get_backlog_policy(project_slug: _PROJECT) -> BacklogPolicyResult:
+        """Read project backlog defaults and protection settings."""
+        return _result(lambda: {"policy": backlog.get_policy(project_slug).model_dump(mode="json")})
+
+    @mcp.tool(annotations=_READ)
+    def backlog_health(
+        project_slug: Annotated[
+            str | None, Field(max_length=128, description="Limit recommendations to one project.")
+        ] = None,
+    ) -> BacklogHealthResult:
+        """Read quiet recommendations from completed scans without contacting a forge."""
+        return _result(
+            lambda: health_recommendations(backlog, project_slug).model_dump(mode="json")
+        )

@@ -188,3 +188,56 @@ key as hidden input. It never saves it.
 Each command supports `--json`. Forge writes remain independently approved.
 See [Connect](connect.md) for device login and the
 [MCP tool contract](mcp-tool-contract.md) for agent access.
+
+## Project policy and health
+
+Open **Settings → Issue sync → Project backlog policy** or save the current
+policy to a file and edit it with the CLI.
+
+```sh
+adhd-hub backlog policy show my-project > backlog-policy.json
+adhd-hub backlog policy edit my-project --file backlog-policy.json
+adhd-hub backlog policy edit my-project --file backlog-policy.json --apply
+```
+
+The edit command previews the current and proposed policy. Saving requires an
+interactive session and the operator key. The policy is a full replacement, so
+start from the current values.
+
+| Policy area | What you can configure |
+| --- | --- |
+| Scan | Default selector, eligible title prefixes and labels, inclusion of closed issues, and page limit. CLI flags can override the selector or closed-issue setting for a scan. |
+| Migration | Default disposition for unprotected handoffs, permitted modes, and the default for protected issues. A reference without an approved destination stays advisory. |
+| Protection | Additional protected labels and issue numbers, recency and staleness thresholds, and whether a human can override protections. The existing Inbox author allowlist is the ceiling for `trusted_authors`. |
+| Remote confirmation | Project opt-in, allowed migration label, optional fixed comment, maximum issues per approved batch, and a fresh backup prerequisite. Separate operator approval and exact counts remain required. |
+| AI | Allow requested suggestions and separately allow private repository excerpts. The Hub's startup opt-in and configured provider must also permit them. |
+| Health | Handoff count and ratio thresholds, mirrored inactivity threshold, and snooze duration. |
+
+AI suggestions can receive bounded, scrubbed issue excerpts. They
+receive no issue comments, Hub progress notes, credentials, or arbitrary tool
+access. Source labels, protection rules and human approval still govern every
+migration. See [Environment variables](environment-variables.md) for the
+server-side opt-ins.
+
+Health shows one recommendation per project from its latest usable completed
+scan. It can highlight handoff accumulation, strongly related work, and old
+issues. **Review backlog** opens that saved scan. **Not now** snoozes the
+recommendation for the configured window. The dashboard and MCP use stored
+evidence, so opening them does not poll the forge. When a session resolves the
+project's workspace, it may include one advisory recommendation per snooze
+window.
+
+### Upgrade and policy changes
+
+The schema adds project policy storage to your Hub database. Without a saved
+policy, existing startup opt-ins and scan defaults still apply. Saving new
+rules invalidates pending approvals. Rescan and review a new plan before
+applying with changed rules. The journal can still check a write already sent
+under its original approval and record the outcome. Further forward mutations
+require current authorization.
+
+A fresh detach or reopen preview can be requested against the current project
+binding for an already verified migration. The original snapshot, source
+identity, and conflict checks still apply. Reopening also needs the startup
+remote opt-in, the approved forge account, and an operator approval for the
+new preview. Guidance sync remains unchanged.

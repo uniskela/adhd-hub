@@ -294,6 +294,8 @@ def classify(
             if item.protection_flags:
                 if policy:
                     disposition = policy.protect.protected_default
+                if disposition == Disposition.reference and exact:
+                    destination = ExistingThread(kind="existing_thread", thread_id=exact)
                 reasons.append("protected")
             elif item.linked_thread_id:
                 reasons.append("already_mirrored")

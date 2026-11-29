@@ -200,3 +200,86 @@ def test_project_remote_policy_respects_startup_and_can_strengthen_backup(
     preview = api.agent.post(f"{path}/preview", json={"phase": "remote", "issue_numbers": [NUMBER]})
     assert (preview.status_code, preview.json()["detail"]) == (409, detail)
     assert state.calls == []
+
+
+def test_unassigned_reference_stays_advisory_and_does_not_block_other_plan_items(api):
+    client, hub, state = api
+    state.rows = [
+        issue(
+            1,
+            title="[ADHD] Investigate backup",
+            labels=["review-first"],
+            body="## Goal\nCheck snapshots",
+        ),
+        issue(2, title="[ADHD] Update themes", body="## Goal\nUpdate the palette"),
+    ]
+    hub.backlog.put_policy(
+        "demo",
+        BacklogPolicy(protect={"labels": ["review-first"], "protected_default": "reference"}),
+    )
+    scan_id = start_scan(client, hub)
+    assert items(client, scan_id)[0]["deterministic"]["disposition"] == "reference"
+    plan = _ok(client.post("/api/backlog/plans", json={"scan_id": scan_id}), 201)
+    assert [row["disposition"] for row in plan["items"]] == ["skip", "migrate"]
+    preview = _ok(
+        client.post(f"/api/backlog/plans/{plan['plan_id']}/preview", json={"phase": "local"})
+    )
+    assert [entry["number"] for entry in preview["items"]] == [2]
+
+
+def test_cli_export_records_backup_required_by_saved_policy(sandbox, tmp_path, monkeypatch):
+    from argparse import Namespace
+
+    from adhd_hub import cli
+    from adhd_hub.backlog.backup_evidence import policy_needs_export
+
+    api, _, _ = sandbox
+    api.hub.backlog.put_policy("demo", BacklogPolicy(remote={"require_backup": True}))
+    assert not api.hub.settings.backlog_require_backup_projects
+    assert policy_needs_export(api.hub.settings.db_path)
+    monkeypatch.setattr(cli, "load_settings", lambda path: api.hub.settings)
+    output = tmp_path / "policy-required.zip"
+    assert cli.cmd_export(Namespace(config=None, passphrase=None, output=output)) == 0
+    assert output.is_file()
+    assert api.hub.store.get_meta("backlog_last_durable_export")
+
+
+def test_policy_edit_after_a_write_allows_readback_but_blocks_next_mutation(remote):
+    from test_backlog_migration import _steps
+
+    api, forge, path, _ = remote
+
+    def change_policy(boundary, _request):
+        if boundary == "after":
+            api.hub.backlog.put_policy("demo", BacklogPolicy(health={"snooze_days": 2}))
+
+    forge.hooks["label"] = change_policy
+    result = _wait(api, _ok(_approve_remote(api, _pending(api, path))))
+    assert result["status"] == "completed_with_failures"
+    assert _steps(result)["label"]["status"] == "succeeded"
+    assert _steps(result)["comment"]["last_error_code"] == "plan_stale"
+    assert [method for method, _ in forge.writes] == ["label"]
+    recovery = _ok(api.agent.post(f"{path}/items/{NUMBER}/reopen", params={"preview_only": True}))
+    assert recovery["items"][0]["writes"] == ["unlabel"]
+
+
+def test_policy_edit_after_persist_allows_local_verification_and_detach(sandbox, monkeypatch):
+    from test_backlog_migration import _steps
+
+    api, forge, _ = sandbox
+    path, _ = _draft(api)
+    runner = api.hub.backlog.migration
+    execute = runner._execute_step
+
+    def edit_before_verify(op, owner, plan, scan, item, source, entry, step, client):
+        if step == "verify":
+            api.hub.backlog.put_policy("demo", BacklogPolicy(health={"snooze_days": 2}))
+        return execute(op, owner, plan, scan, item, source, entry, step, client)
+
+    monkeypatch.setattr(runner, "_execute_step", edit_before_verify)
+    operation = _wait(api, _ok(_approve(api, _submit(api, path))))
+    assert operation["status"] == "completed"
+    assert _steps(operation)["verify"]["status"] == "succeeded"
+    detached = _ok(api.agent.post(f"{path}/items/{NUMBER}/detach", params={"preview_only": True}))
+    assert detached["items"][0]["preview"]["action"] == "dismiss"
+    assert all(method == "GET" for method, _, _ in forge.calls)

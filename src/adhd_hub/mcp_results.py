@@ -7,12 +7,19 @@ Result envelopes describe success and error fields together: a union return
 annotation would make the MCP SDK wrap the existing payload in ``result``.
 """
 
-from typing import Annotated, Any, Literal, Required
+from typing import Annotated, Any, Literal, NotRequired, Required
 
 from pydantic import ConfigDict, Field
 from typing_extensions import TypedDict
 
-from adhd_hub.backlog.models import DraftPlan, OperationSummary, RecommendationItem, ScanSummary
+from adhd_hub.backlog.health import BacklogHealthHint
+from adhd_hub.backlog.models import (
+    BacklogPolicy,
+    DraftPlan,
+    OperationSummary,
+    RecommendationItem,
+    ScanSummary,
+)
 from adhd_hub.clock_off import ClockOffState
 from adhd_hub.models import EnergyLevel, ReminderKind, ThreadStatus
 from adhd_hub.work_identity import ExternalIssueState, WorkAuthority, WorkSource
@@ -171,6 +178,7 @@ class SessionDigestResult(OutputDict):
     due_reminders: list[ReminderResult]
     wiki_index_snippet: str | None
     guidance: GuidanceDigestResult | None
+    backlog_health: NotRequired[BacklogHealthHint]
     clock_off: Annotated[
         ClockOffState, Field(description="Global opt-in advisory boundary and wrap-up guidance.")
     ]
@@ -295,3 +303,11 @@ class BacklogPreviewResult(BacklogErrorResult, total=False):
 class BacklogSourcesResult(BacklogErrorResult, total=False):
     primary: dict[str, Any] | None
     links: list[dict[str, Any]]
+
+
+class BacklogHealthResult(BacklogErrorResult, total=False):
+    items: list[BacklogHealthHint]
+
+
+class BacklogPolicyResult(BacklogErrorResult, total=False):
+    policy: BacklogPolicy
