@@ -15,6 +15,7 @@ from pydantic import (
     model_validator,
 )
 
+from adhd_hub.backlog.health import BacklogHealthHint
 from adhd_hub.clock_off import ClockOffState
 from adhd_hub.work_identity import ExternalIssueState, WorkSource
 
@@ -407,11 +408,14 @@ class SessionDigest(BaseModel):
     wiki_index_snippet: str | None = None
     guidance: dict[str, Any] | None = None
     clock_off: ClockOffState = Field(default_factory=ClockOffState)
+    backlog_health: BacklogHealthHint | None = None
 
     @model_serializer(mode="wrap")
     def _serialize_with_completion(self, serializer):
         """Attach deterministic ``completion`` / ``return_cue`` without a second store."""
         data = serializer(self)
+        if self.backlog_health is None:
+            data.pop("backlog_health", None)
         from adhd_hub.return_cue import thread_return_cue
         from adhd_hub.thread_state import completion_readiness
 

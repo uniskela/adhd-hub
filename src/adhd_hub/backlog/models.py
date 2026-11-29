@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 VERSION = 1
 IssueNumber = Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]
@@ -65,9 +65,109 @@ class Relationship(StrEnum):
     uncertain = "uncertain"
 
 
+ScanSelector = Literal["all_open", "adhd_inbox", "labels", "assigned_to_me"]
+MAX_SCAN_PAGES = 10
+MAX_REMOTE_ITEMS = 25
+MIGRATION_LABEL = "adhd-hub-migrated"
+PROTECTED_LABELS = ("bug", "security", "enhancement", "pinned", "tracker", "release")
+
+
+def _policy_entry(value: str) -> str:
+    value = value.strip()
+    if not value or not value.isprintable():
+        raise ValueError("must be nonempty printable text")
+    return value
+
+
+PolicyEntry = Annotated[str, Field(max_length=120), AfterValidator(_policy_entry)]
+PolicyEntries = Annotated[list[PolicyEntry], Field(max_length=100)]
+PolicyDays = Annotated[int, Field(strict=True, ge=1, le=3650)]
+
+
+class ScanPolicy(Contract):
+    selector: ScanSelector = "all_open"
+    labels: PolicyEntries | None = None
+    include_closed: StrictBool = False
+    max_pages: Annotated[int, Field(strict=True, ge=1, le=MAX_SCAN_PAGES)] = MAX_SCAN_PAGES
+    eligible_title_prefixes: PolicyEntries = Field(default_factory=lambda: ["[ADHD]"])
+    eligible_labels: PolicyEntries | None = None
+
+
+class ProtectionPolicy(Contract):
+    labels: PolicyEntries = Field(default_factory=lambda: list(PROTECTED_LABELS))
+    issues: Annotated[list[IssueNumber], Field(max_length=1000)] = Field(default_factory=list)
+    external_participants: Literal[True] = True
+    linked_pull_requests: Literal[True] = True
+    milestones: Literal[True] = True
+    allow_overrides: StrictBool = True
+    recent_activity_days: PolicyDays = 7
+    stale_days: PolicyDays = 90
+    protected_default: Literal[Disposition.skip, Disposition.mirror, Disposition.reference] = (
+        Disposition.skip
+    )
+
+
+class RemotePolicy(Contract):
+    allow_close: StrictBool = False
+    allowed_labels: PolicyEntries = Field(default_factory=lambda: [MIGRATION_LABEL])
+    label: PolicyEntry = MIGRATION_LABEL
+    comment: StrictBool = True
+    comment_template: Literal["default"] = "default"
+    close_reason: Literal["not_planned"] = "not_planned"
+    max_closes_per_run: Annotated[int, Field(strict=True, ge=1, le=MAX_REMOTE_ITEMS)] = (
+        MAX_REMOTE_ITEMS
+    )
+    require_backup: StrictBool = False
+
+    @model_validator(mode="after")
+    def label_is_allowed(self):
+        if self.label not in self.allowed_labels:
+            raise ValueError("remote label must be in allowed_labels")
+        return self
+
+
+class BacklogAiPolicy(Contract):
+    allowed: StrictBool = False
+    private_repo_content: StrictBool = False
+    include_comments: Literal[False] = False
+
+
+class HealthPolicy(Contract):
+    enabled: StrictBool = True
+    open_adhd_issue_threshold: Annotated[int, Field(strict=True, ge=1, le=1000)] = 20
+    adhd_ratio_threshold: Annotated[float, Field(strict=True, ge=0, le=1)] = 0.5
+    mirrored_inactive_days: PolicyDays = 30
+    snooze_days: PolicyDays = 30
+
+
+class BacklogPolicy(Contract):
+    version: Literal[1] = 1
+    scan: ScanPolicy = Field(default_factory=ScanPolicy)
+    trusted_authors: PolicyEntries | None = None
+    protect: ProtectionPolicy = Field(default_factory=ProtectionPolicy)
+    modes_allowed: Annotated[set[Disposition], Field(min_length=1, max_length=5)] = Field(
+        default_factory=lambda: set(Disposition)
+    )
+    default_disposition: (
+        Literal[Disposition.skip, Disposition.mirror, Disposition.migrate] | None
+    ) = None
+    remote: RemotePolicy = Field(default_factory=RemotePolicy)
+    ai: BacklogAiPolicy = Field(default_factory=BacklogAiPolicy)
+    health: HealthPolicy = Field(default_factory=HealthPolicy)
+
+    @model_validator(mode="after")
+    def defaults_are_allowed(self):
+        selected = {Disposition.skip, self.protect.protected_default}
+        if self.default_disposition is not None:
+            selected.add(self.default_disposition)
+        if not selected.issubset(self.modes_allowed):
+            raise ValueError("modes_allowed must permit skip and all default dispositions")
+        return self
+
+
 class ScanRequest(Contract):
     project_slug: Annotated[str, Field(min_length=1, max_length=128)]
-    selector: Literal["all_open", "adhd_inbox", "labels", "assigned_to_me"] = "all_open"
+    selector: ScanSelector = "all_open"
     include_closed: bool = False
 
 
@@ -142,6 +242,8 @@ class ScanSummary(Contract):
     protected_count: int = 0
     cluster_count: int = 0
     policy_hash: str
+    policy_revision: str | None = None
+    policy: BacklogPolicy | None = None
 
 
 class NewThread(Contract):
@@ -315,7 +417,9 @@ class DraftPatch(Contract):
 
 class PhaseSelection(Contract):
     phase: Literal["local", "remote"] = "local"
-    issue_numbers: Annotated[list[IssueNumber], Field(max_length=25)] = Field(default_factory=list)
+    issue_numbers: Annotated[list[IssueNumber], Field(max_length=MAX_REMOTE_ITEMS)] = Field(
+        default_factory=list
+    )
     refresh_source: Override | None = None
 
 

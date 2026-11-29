@@ -10,7 +10,7 @@ from adhd_hub.backlog.backup_evidence import require_export
 from adhd_hub.backlog.classify import _protect
 from adhd_hub.backlog.journal import ACTIVE, OperationError
 from adhd_hub.backlog.local_apply import verify_local
-from adhd_hub.backlog.models import Disposition, ProtectionFlag
+from adhd_hub.backlog.models import MAX_REMOTE_ITEMS, MIGRATION_LABEL, Disposition, ProtectionFlag
 from adhd_hub.backlog.remote_evidence import matches_write, same_source
 from adhd_hub.backlog.remote_forge import RemoteForge, RemoteWriteError
 from adhd_hub.backlog.scanner import ForgeReader, ScanReadError, _login, digest
@@ -24,8 +24,7 @@ from adhd_hub.backlog.snapshots import (
 
 REMOTE_STEPS = ("precheck", "label", "comment", "close", "postcheck")
 REOPEN_STEPS = ("precheck", "reopen", "unlabel", "undo_comment", "postcheck")
-MAX_CLOSES = 25
-LABEL = "adhd-hub-migrated"
+LABEL = MIGRATION_LABEL
 CLOSE_TEXT = (
     "Moved to the maintainer's private ADHD Progress Hub for internal tracking. "
     "Closed as not planned here; this is not a completion signal. "
@@ -124,32 +123,43 @@ class RemoteReconciliation:
         self.backlog = migration.backlog
         self.hub = migration.hub
 
-    def _policy(self, plan, scan):
+    def _policy(self, plan, scan, *, recovery=False):
         from adhd_hub.backlog.service import BacklogError
 
         if plan.project_slug not in self.hub.settings.backlog_remote_projects:
             raise OperationError("remote_disabled")
+        if not recovery and scan.policy and not scan.policy.remote.allow_close:
+            raise OperationError("remote_disabled")
         try:
+            if recovery:
+                return self.backlog._recovery_target(scan)
             _, cfg = self.backlog._current_target(scan)
         except BacklogError as exc:
             raise OperationError(exc.code) from None
-        return cfg
+        return cfg, {}
 
-    def _require_backup(self, plan, phase):
+    def _require_backup(self, plan, phase, policy):
         return (
             phase == "remote"
-            and plan.project_slug in self.hub.settings.backlog_require_backup_projects
+            and (
+                plan.project_slug in self.hub.settings.backlog_require_backup_projects
+                or bool(policy and policy.remote.require_backup)
+            )
         )
 
     def manifest(self, plan_id, numbers, *, recovery=False, refresh=None):
         phase = "reopen" if recovery else "remote"
-        if not numbers or len(numbers) > MAX_CLOSES or len(set(numbers)) != len(numbers):
+        if not numbers or len(numbers) > MAX_REMOTE_ITEMS or len(set(numbers)) != len(numbers):
             raise OperationError("invalid_remote_selection")
         if refresh is not None and (recovery or len(numbers) != 1 or not refresh.strip()):
             raise OperationError("invalid_remote_refresh")
         plan = self.backlog.get_plan(plan_id)
         scan = self.backlog.get_scan(plan.scan_id)
-        cfg = self._policy(plan, scan)
+        cfg, recovery_binding = self._policy(plan, scan, recovery=recovery)
+        remote = scan.policy.remote if scan.policy else None
+        if remote and not recovery and len(numbers) > remote.max_closes_per_run:
+            raise OperationError("invalid_remote_selection")
+        require_backup = self._require_backup(plan, phase, scan.policy)
         local = self.journal.local_operation(plan_id)
         if not local or local["status"] in ACTIVE:
             raise OperationError("local_operation_unfinished")
@@ -165,14 +175,14 @@ class RemoteReconciliation:
                     plan,
                     items[number],
                     local["id"],
-                    require_backup=self._require_backup(plan, phase),
+                    require_backup=require_backup,
                 )
                 entry = {
                     "number": number,
                     "local_operation_id": local["id"],
                     "identity": snapshot.issue.identity.model_dump(mode="json"),
                     "baseline": snapshot.snapshot_id,
-                    "label": LABEL,
+                    "label": remote.label if remote else LABEL,
                     "close_reason": "not_planned" if scan.repository.provider == "github" else None,
                 }
                 if recovery:
@@ -188,6 +198,8 @@ class RemoteReconciliation:
                         replace=refresh is not None,
                     )
                     entry["writes"] = ["label", "comment", "close"]
+                    if remote and not remote.comment:
+                        entry["writes"].remove("comment")
                 marker = digest(
                     [plan_id, snapshot.snapshot_id, number, phase, entry.get("supersedes")]
                 )
@@ -204,19 +216,25 @@ class RemoteReconciliation:
             try:
                 actor = _account(reader)
                 forge.check_write_scope()
-                needs_label = any(
-                    "label" in row["writes"] or "unlabel" in row["writes"] for row in entries
-                )
-                label_id = forge.lookup_label(LABEL) if needs_label else None
+                label_ids = {
+                    label: forge.lookup_label(label)
+                    for label in sorted({
+                        row["label"]
+                        for row in entries
+                        if "label" in row["writes"] or "unlabel" in row["writes"]
+                    })
+                }
                 for entry in entries:
+                    label = entry["label"]
+                    label_id = label_ids.get(label)
                     if "label" in entry["writes"]:
                         entry["label_id"] = label_id
                         with self.hub.store._conn() as conn:
                             before = self._load(conn, entry["baseline"])
                         if refresh is not None:
                             before = self._refreshed(reader, scan, entry, before, actor)
-                        if LABEL in before.issue.labels:
-                            if not self._has_label(before, label_id):
+                        if label.casefold() in before.issue.labels:
+                            if not self._has_label(before, label, label_id):
                                 raise OperationError("remote_label_changed")
                             entry["writes"].remove("label")
                         self._ensure_capacity(before, entry, recovery=False)
@@ -244,12 +262,13 @@ class RemoteReconciliation:
             "repository": scan.repository.model_dump(mode="json"),
             "repository_id": scan.repository_id,
             "actor": actor,
-            "require_backup": self._require_backup(plan, phase),
+            "require_backup": require_backup,
             "refresh_reason": refresh,
             "expected_close_count": 0 if recovery else len(entries),
             "expected_reopen_count": sum("reopen" in row["writes"] for row in entries),
             "expected_comment_count": sum(row["comment"] is not None for row in entries),
             "items": entries,
+            **recovery_binding,
         }
 
     @staticmethod
@@ -275,7 +294,7 @@ class RemoteReconciliation:
         ):
             raise OperationError("remote_source_changed")
         classification = latest.issue.model_copy(deep=True)
-        _protect(classification, datetime.now(UTC), 0)
+        _protect(classification, datetime.now(UTC), 0, scan.policy)
         flags = set(classification.protection_flags)
         assignees = latest.raw.get("assignees")
         if isinstance(assignees, list) and any(
@@ -285,7 +304,7 @@ class RemoteReconciliation:
         assignee = latest.raw.get("assignee")
         if isinstance(assignee, dict) and _login({"user": assignee}) != actor["login"]:
             flags.add(ProtectionFlag.assigned_other)
-        if flags & _FORBID:
+        if flags & _FORBID or (flags and scan.policy and not scan.policy.protect.allow_overrides):
             raise OperationError("remote_protected")
         entry["refresh"] = {
             "snapshot_id": latest.snapshot_id,
@@ -322,14 +341,15 @@ class RemoteReconciliation:
             "prior_operation_id": prior["id"],
             "baseline": checkpoint,
             "actor": op["manifest"]["actor"],
+            "label": entry["label"],
             "label_id": entry["label_id"],
             "writes": [step for step in REOPEN_STEPS if step in writes],
         }
 
     @staticmethod
-    def _has_label(snapshot, label_id):
+    def _has_label(snapshot, name, label_id):
         return any(
-            label.get("name") == LABEL and label.get("id") == label_id
+            label.get("name") == name and label.get("id") == label_id
             for label in snapshot.raw.get("labels", [])
             if isinstance(label, dict)
         )
@@ -342,7 +362,7 @@ class RemoteReconciliation:
         return snapshot
 
     def _boundaries(self, conn, op, plan, item, entry, step):
-        self.journal.verify_plan(conn, op["manifest"])
+        self.journal.verify_plan(conn, op["manifest"], check_policy=op["phase"] != "reopen")
         action = conn.execute(
             "SELECT status,payload FROM pending_actions WHERE id=?", (op["action_id"],)
         ).fetchone()
@@ -354,7 +374,8 @@ class RemoteReconciliation:
             or digest(approval["manifest"]) != op["approval_hash"]
         ):
             raise OperationError("remote_approval_lost")
-        require_backup = self._require_backup(plan, op["phase"])
+        _, policy = self.backlog.storage.policy(plan.project_slug)
+        require_backup = self._require_backup(plan, op["phase"], policy)
         if op["manifest"]["require_backup"] != require_backup:
             raise OperationError("remote_policy_changed")
         original = _local_receipt(
@@ -389,7 +410,7 @@ class RemoteReconciliation:
             with self.journal.owned(op_id, owner):
                 return False
 
-        cfg = self._policy(plan, scan)
+        cfg, _ = self._policy(plan, scan, recovery=op["phase"] == "reopen")
         reader = ForgeReader(cfg, client, pulse)
         forge = RemoteForge(reader)
         with self.journal.owned(op_id, owner) as conn:
@@ -437,7 +458,8 @@ class RemoteReconciliation:
             response = reader.get(issue_url)
             if reader.json(response, dict) != current.raw:
                 raise OperationError("remote_source_changed")
-            if self._policy(plan, scan).token != reader.cfg.token:
+            cfg, _ = self._policy(plan, scan, recovery=op["phase"] == "reopen")
+            if cfg.token != reader.cfg.token:
                 raise OperationError("forge_credentials_changed")
             intent = {"delivery": "in_flight", "before": before.snapshot_id}
             with self.journal.owned(op_id, owner) as conn:

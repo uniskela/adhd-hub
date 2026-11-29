@@ -341,7 +341,9 @@ def recommend_with_ai(
                 continue
             try:
                 number = item.issue.identity.number
-                fresh, snap = issue_data(forge.issue(number), forge.cfg, scan.repository)
+                fresh, snap = issue_data(
+                    forge.issue(number), forge.cfg, scan.repository, scan.policy
+                )
                 if (
                     fresh.identity.number != number
                     or fresh.source_revision != item.issue.source_revision

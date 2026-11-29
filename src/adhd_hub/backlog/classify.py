@@ -7,6 +7,8 @@ from heapq import nsmallest
 from itertools import combinations
 
 from adhd_hub.backlog.models import (
+    PROTECTED_LABELS,
+    BacklogPolicy,
     ClusterDestination,
     Disposition,
     ExistingThread,
@@ -18,11 +20,10 @@ from adhd_hub.backlog.models import (
     Relationship,
     ScanItem,
 )
-from adhd_hub.backlog.scanner import digest
+from adhd_hub.backlog.scanner import digest, handoff_prefix
 from adhd_hub.models import Thread
 from adhd_hub.overlap import check_overlap, jaccard, normalize_goal, tokenize
 
-PROTECTED_LABELS = {"bug", "security", "enhancement", "pinned", "tracker", "release"}
 SAFE_DISPOSITIONS = {Disposition.skip, Disposition.mirror, Disposition.reference}
 HANDOFF = {
     IssueKind.review_checkpoint,
@@ -31,7 +32,6 @@ HANDOFF = {
 }
 CHECKPOINTS = HANDOFF - {IssueKind.continuity_handoff}
 _FUZZY_THREAD_LIMIT = 500
-_PREFIX = re.compile(r"^\[adhd\]\s*", re.IGNORECASE)
 _VERSION = re.compile(r"^v?\d+\.\d+(?:\.\d+)?:\s*", re.IGNORECASE)
 _REVIEW = re.compile(
     r"\b(?:ready for review|review (?:package|complete|checkpoint|round)|corrections?|r\d+)\b",
@@ -91,8 +91,9 @@ def _kind(item: ScanItem, title: str, labels: set[str], cited: int) -> IssueKind
     return IssueKind.unknown
 
 
-def _stem(title: str) -> str:
-    normalized = _TAIL.sub("", _VERSION.sub("", _PREFIX.sub("", title.casefold()).strip()))
+def _stem(title: str, policy: BacklogPolicy | None) -> str:
+    prefix = handoff_prefix(title, policy) or handoff_prefix(title, None)
+    normalized = _TAIL.sub("", _VERSION.sub("", title.removeprefix(prefix).casefold().strip()))
     normalized = _REVIEW.sub("", normalized)
     normalized = re.sub(
         r"\b(?:implementation (?=stage|step)|stage \d+|step \d+[a-z]?|poc ready)\b", "", normalized
@@ -100,21 +101,35 @@ def _stem(title: str) -> str:
     return re.sub(r"[^\w#]+", " ", normalized).strip()
 
 
-def _protect(item: ScanItem, now: datetime, cited: int):
-    title = _PREFIX.sub("", item.title).strip().casefold()
+def _protect(item: ScanItem, now: datetime, cited: int, policy: BacklogPolicy | None = None):
+    builtin_prefix = handoff_prefix(item.title, None)
+    title = item.title.removeprefix(builtin_prefix).strip().casefold()
     labels = {label.casefold() for label in item.labels}
     item.kind = _kind(item, title, labels, cited)
+    if policy and item.kind not in _PUBLIC_KINDS:
+        prefix = handoff_prefix(item.title, policy)
+        if prefix and prefix != builtin_prefix:
+            title = item.title.removeprefix(prefix).strip().casefold()
+            item.kind = _kind(item, title, labels, cited)
     flags = set(item.protection_flags)
     if item.kind in _PUBLIC_KINDS:
         flags.add(ProtectionFlag(item.kind.value))
-    if labels & PROTECTED_LABELS:
+    protection = policy.protect if policy else None
+    protected_labels = set(PROTECTED_LABELS)
+    if protection:
+        protected_labels.update(label.casefold() for label in protection.labels)
+        if item.identity.number in protection.issues:
+            flags.add(ProtectionFlag.protected_issue)
+    if labels & protected_labels:
         flags.add(ProtectionFlag.protected_label)
     if item.source_conflict:
         flags.add(ProtectionFlag.source_conflict)
-    if item.updated_at and now - item.updated_at <= timedelta(days=7):
+    recent_days = protection.recent_activity_days if protection else 7
+    stale_days = protection.stale_days if protection else 90
+    if item.updated_at and now - item.updated_at <= timedelta(days=recent_days):
         flags.add(ProtectionFlag.recently_active)
     item.protection_flags = sorted(flags)
-    item.stale = bool(item.updated_at and now - item.updated_at >= timedelta(days=90))
+    item.stale = bool(item.updated_at and now - item.updated_at >= timedelta(days=stale_days))
     # Review-complete is a checkpoint marker, not evidence the outcome shipped.
     item.completed = item.state == "closed" or bool(_FINISHED.search(title))
 
@@ -154,6 +169,7 @@ def classify(
     *,
     now: datetime,
     local_threads: list[Thread] | None = None,
+    policy: BacklogPolicy | None = None,
 ) -> list[RecommendationItem]:
     by_number = {item.identity.number: item.model_copy(deep=True) for item in items}
     if (
@@ -171,8 +187,8 @@ def classify(
         ref for number, item in by_number.items() for ref in item.references if ref != number
     )
     for number in numbers:
-        _protect(by_number[number], now, cited[number])
-    stems = {number: _stem(item.title) for number, item in by_number.items()}
+        _protect(by_number[number], now, cited[number], policy)
+    stems = {number: _stem(item.title, policy) for number, item in by_number.items()}
     keys = {number: _SERIES.match(stem) for number, stem in stems.items()}
     tokens = {number: tokenize(stem) for number, stem in stems.items()}
     goals = {number: item.goal_key for number, item in by_number.items()}
@@ -276,6 +292,8 @@ def classify(
             disposition = Disposition.skip
             destination = None
             if item.protection_flags:
+                if policy:
+                    disposition = policy.protect.protected_default
                 reasons.append("protected")
             elif item.linked_thread_id:
                 reasons.append("already_mirrored")
@@ -296,10 +314,18 @@ def classify(
             elif group_related:
                 disposition = Disposition.reference
             elif item.kind in HANDOFF:
-                disposition = Disposition.migrate
-                destination = NewThread(kind="new_thread")
+                disposition = (
+                    policy.default_disposition
+                    if policy and policy.default_disposition is not None
+                    else Disposition.migrate
+                )
+                if disposition != Disposition.skip:
+                    destination = NewThread(kind="new_thread")
             else:
                 reasons.append("insufficient_evidence")
+            if policy and disposition not in policy.modes_allowed:
+                disposition = Disposition.skip
+                destination = None
             if item.completed:
                 reasons.append("possibly_completed")
             if item.stale:

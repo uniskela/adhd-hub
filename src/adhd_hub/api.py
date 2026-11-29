@@ -490,6 +490,17 @@ def build_router(service: HubService, auth_dep) -> APIRouter:
             raise HTTPException(404, "Pending action not found") from None
 
     if service.backlog is not None:
+        from adhd_hub.backlog.api import _call as call_backlog
+        from adhd_hub.backlog.health import BacklogHealthPage, backlog_health, snooze_health
+
+        @router.get("/backlog/health", response_model=BacklogHealthPage, dependencies=[Depends(auth_dep)])
+        def get_backlog_health(project_slug: str | None = None):
+            return call_backlog(backlog_health, service.backlog, project_slug)
+
+        @router.post("/backlog/health/{slug}/snooze", dependencies=[Depends(auth_dep)])
+        def snooze_backlog_health(slug: str):
+            return call_backlog(snooze_health, service.backlog, slug)
+
         @router.get("/threads/{thread_id}/sources", dependencies=[Depends(auth_dep)])
         def get_thread_sources(thread_id: str):
             from adhd_hub.backlog.api import _call

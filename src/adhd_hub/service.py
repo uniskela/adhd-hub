@@ -3789,6 +3789,7 @@ class HubService:
                 except (TypeError, json.JSONDecodeError):
                     last_verified = None
 
+        from adhd_hub.backlog.health import digest_backlog_health
         from adhd_hub.guidance_health import guidance_digest_payload
 
         return SessionDigest(
@@ -3799,6 +3800,8 @@ class HubService:
             wiki_index_snippet=self.wiki.index_snippet(),
             guidance=guidance_digest_payload(last_verified=last_verified),
             clock_off=self.clock_off_state(),
+            backlog_health=digest_backlog_health(self.backlog, project_slug)
+            if self.backlog is not None and project else None,
         )
 
     def record_guidance_verification(

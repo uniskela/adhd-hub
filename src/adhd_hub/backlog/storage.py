@@ -2,8 +2,15 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
-from adhd_hub.backlog.models import Advisory, DraftPlan, RecommendationItem, ScanSummary
+from adhd_hub.backlog.models import (
+    Advisory,
+    BacklogPolicy,
+    DraftPlan,
+    RecommendationItem,
+    ScanSummary,
+)
 
 if TYPE_CHECKING:
     from sqlite3 import Connection
@@ -13,6 +20,11 @@ if TYPE_CHECKING:
 
 def init_schema(conn: Connection):
     conn.executescript("""
+        CREATE TABLE IF NOT EXISTS backlog_policies (
+            project_slug TEXT PRIMARY KEY REFERENCES projects(slug) ON DELETE CASCADE,
+            revision TEXT NOT NULL,
+            policy TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS backlog_scans (
             id TEXT PRIMARY KEY,
             target_key TEXT NOT NULL,
@@ -58,6 +70,40 @@ def init_schema(conn: Connection):
 class BacklogStorage:
     def __init__(self, store: Store):
         self.store = store
+
+    @staticmethod
+    def _policy_row(conn, project_slug):
+        return conn.execute(
+            "SELECT revision, policy FROM backlog_policies WHERE project_slug = ?", (project_slug,)
+        ).fetchone()
+
+    def policy(self, project_slug: str) -> tuple[str | None, BacklogPolicy | None]:
+        with self.store._conn() as conn:
+            row = self._policy_row(conn, project_slug)
+        if row:
+            return row["revision"], BacklogPolicy.model_validate_json(row["policy"])
+        return None, None
+
+    def put_policy(self, project_slug: str, policy: BacklogPolicy) -> bool:
+        with self.store._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if (
+                conn.execute(
+                    "SELECT 1 FROM projects WHERE slug = ? AND archived_at IS NULL", (project_slug,)
+                ).fetchone()
+                is None
+            ):
+                return False
+            row = self._policy_row(conn, project_slug)
+            if row and BacklogPolicy.model_validate_json(row["policy"]) == policy:
+                return True
+            conn.execute(
+                """INSERT INTO backlog_policies (project_slug, revision, policy) VALUES (?, ?, ?)
+                   ON CONFLICT(project_slug) DO UPDATE SET revision = excluded.revision,
+                   policy = excluded.policy""",
+                (project_slug, uuid4().hex, policy.model_dump_json()),
+            )
+            return True
 
     def interrupt_scans(self):
         with self.store._conn() as conn:
