@@ -74,6 +74,9 @@ def main():
             "ADHD_HUB_PORT": str(port),
             "ADHD_HUB_FORGE_PROVIDER": "none",
             "ADHD_HUB_OPENCLAW_WEBHOOK_URL": "",
+            # Synthetic Hub only — no live forge migration in this smoke.
+            "ADHD_HUB_BACKLOG_ENABLED": "true",
+            "ADHD_HUB_BACKLOG_OPERATOR_KEY": secrets.token_urlsafe(40),
         }
         server = subprocess.Popen(
             [sys.executable, "-m", "adhd_hub", "serve"],
@@ -563,9 +566,42 @@ def main():
                 expect(page.locator("#ai_enabled")).to_be_attached()
                 expect(page.locator("#btn-save-ai")).to_be_visible()
                 expect(page.locator("#settings-preferences #ai_enabled")).to_have_count(0)
+                expect(page.locator("#ai-backlog-setting")).to_be_visible()
                 page.screenshot(path=str(screenshots / "settings-connections.png"), full_page=True)
+                page.get_by_role("tab", name="Issue sync", exact=True).click()
+                expect(page.locator("#btn-backlog-open")).to_be_visible()
+                page.locator("#btn-backlog-open").click()
+                expect(page.locator("#backlog-view")).to_be_visible()
+                expect(page.locator("#backlog-wizard-nav .backlog-wizard")).to_be_visible()
+                expect(page.locator('#backlog-wizard-nav [aria-current="step"]')).to_contain_text(
+                    "Overview"
+                )
+                expect(page.locator("#backlog-overview-body")).to_contain_text(
+                    re.compile(r"Choose a project|No scan yet|Backlog tools")
+                )
+                page.locator("#btn-backlog-scan").focus()
+                page.keyboard.press("Tab")
+                expect(page.locator("#btn-backlog-plan")).to_be_focused()
+                page.get_by_role("button", name="History", exact=True).click()
+                expect(page.locator('[data-backlog-panel="history"]')).to_be_visible()
+                expect(page.locator("#backlog-history-body")).to_contain_text(
+                    "No migrations recorded"
+                )
+                # Without a plan, approve stays quiet (no confirmation dialog).
+                page.get_by_role("button", name="Confirm import", exact=True).click()
+                expect(page.locator("#btn-backlog-approve-local")).to_be_visible()
+                page.locator("#btn-backlog-approve-local").click()
+                expect(page.locator("#confirm-dialog")).to_be_hidden()
+                toast_close = page.locator("#toast-host .toast-close")
+                if toast_close.count():
+                    toast_close.first.click()
+                page.screenshot(path=str(screenshots / "backlog-overview.png"), full_page=True)
+                page.set_viewport_size({"width": 390, "height": 844})
+                page.screenshot(path=str(screenshots / "backlog-mobile.png"), full_page=True)
+                page.set_viewport_size({"width": 1440, "height": 1080})
                 page.get_by_role("button", name="Now", exact=True).click()
                 expect(page.locator("#now-view")).to_be_visible()
+                expect(page.locator('.app-header [data-screen="backlog"]')).to_be_visible()
 
                 page.get_by_role("button", name="Settings", exact=True).click()
                 page.locator("#rewards-enabled").uncheck()
@@ -653,6 +689,11 @@ def main():
                 expect(page.locator("#work-title")).to_have_text("Project unavailable")
                 expect(page.locator("#btn-edit-project")).to_be_hidden()
                 page.unroute("**/api/projects/my-website")
+                # Error toasts stay until dismissed and sit over the mobile nav.
+                toast_close = page.locator("#toast-host .toast-close")
+                if toast_close.count():
+                    toast_close.first.click()
+                expect(page.locator("#toast-host .toast")).to_have_count(0)
                 page.get_by_role("button", name="All projects", exact=True).click()
                 page.get_by_role("button", name="Now", exact=True).click()
                 page.set_viewport_size({"width": 390, "height": 844})
@@ -796,7 +837,7 @@ def main():
                 assert not errors, errors
                 browser.close()
                 print(
-                    "PASS: password setup/login, themes/system preference, rewards, Now/My work/Progress, Markdown, pause/resume, capture, search, mobile, settings tabs/keyboard/close, ranks/badges, PNG download, private share text, logout, delayed requests, denied storage; no JS errors"
+                    "PASS: password setup/login, themes/system preference, rewards, Now/My work/Progress/Backlog, Markdown, pause/resume, capture, search, mobile, settings tabs/keyboard/close, ranks/badges, PNG download, private share text, logout, delayed requests, denied storage; no JS errors"
                 )
                 print(f"Screenshots: {screenshots}")
         finally:

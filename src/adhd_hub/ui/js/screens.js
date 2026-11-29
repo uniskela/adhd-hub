@@ -2,11 +2,11 @@ import { state, preferences, $ } from './state.js';
 import { selectProject } from './work.js';
 
 const SCREEN_KEY = "adhd_hub_active_screen";
-const SCREENS = new Set(["now", "work", "progress", "settings"]);
+const SCREENS = new Set(["now", "work", "progress", "backlog", "settings"]);
 
 export function savedScreen() {
   const raw = preferences.getItem(SCREEN_KEY);
-  return raw === "work" || raw === "progress" || raw === "now" ? raw : "now";
+  return raw === "work" || raw === "progress" || raw === "backlog" || raw === "now" ? raw : "now";
 }
 
 export function showScreen(screen, { focusHeading = true, persist = true } = {}) {
@@ -15,7 +15,7 @@ export function showScreen(screen, { focusHeading = true, persist = true } = {})
     state.settingsReturnScreen = state.activeScreen;
   }
   state.activeScreen = next;
-  ["now", "work", "progress", "settings"].forEach((name) => {
+  ["now", "work", "progress", "backlog", "settings"].forEach((name) => {
     const el = $(name + "-view");
     if (el) el.hidden = name !== next;
   });
@@ -64,9 +64,12 @@ export function showScreen(screen, { focusHeading = true, persist = true } = {})
 }
 
 export function closeSettings() {
-  const back = state.settingsReturnScreen === "work" || state.settingsReturnScreen === "progress"
-    ? state.settingsReturnScreen
-    : "now";
+  const back =
+    state.settingsReturnScreen === "work" ||
+    state.settingsReturnScreen === "progress" ||
+    state.settingsReturnScreen === "backlog"
+      ? state.settingsReturnScreen
+      : "now";
   showScreen(back);
 }
 
