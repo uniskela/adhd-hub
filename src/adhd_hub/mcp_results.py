@@ -12,6 +12,7 @@ from typing import Annotated, Any, Literal, Required
 from pydantic import ConfigDict, Field
 from typing_extensions import TypedDict
 
+from adhd_hub.backlog.models import DraftPlan, OperationSummary, RecommendationItem, ScanSummary
 from adhd_hub.clock_off import ClockOffState
 from adhd_hub.models import EnergyLevel, ReminderKind, ThreadStatus
 from adhd_hub.work_identity import ExternalIssueState, WorkAuthority, WorkSource
@@ -247,3 +248,50 @@ class GuidanceHealthResult(OutputDict, total=False):
         ),
     ]
     error: str
+
+
+class BacklogResult(OutputDict):
+    schema_version: Literal[1]
+
+
+class BacklogErrorResult(BacklogResult, total=False):
+    error: Annotated[str, Field(description="Machine-readable reason the operation was refused.")]
+
+
+class BacklogScanReceipt(BacklogErrorResult, total=False):
+    scan_id: str
+    job_id: str
+
+
+class BacklogScanResult(BacklogErrorResult, total=False):
+    scan: ScanSummary
+    items: list[RecommendationItem]
+    next_cursor: str | None
+
+
+class BacklogPlanResult(BacklogErrorResult, total=False):
+    plan: DraftPlan
+
+
+class BacklogPendingResult(BacklogErrorResult, total=False):
+    pending: Literal[True]
+    action_id: str
+    approval_hash: str
+    message: str
+
+
+class BacklogOperationResult(BacklogErrorResult, total=False):
+    operation: dict[str, Any]
+
+
+class BacklogHistoryResult(BacklogErrorResult, total=False):
+    operations: list[OperationSummary]
+
+
+class BacklogPreviewResult(BacklogErrorResult, total=False):
+    preview: dict[str, Any]
+
+
+class BacklogSourcesResult(BacklogErrorResult, total=False):
+    primary: dict[str, Any] | None
+    links: list[dict[str, Any]]

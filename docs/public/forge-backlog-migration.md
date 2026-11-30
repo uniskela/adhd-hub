@@ -163,3 +163,28 @@ lost response cannot be attributed to the approved forge account, including
 when attribution is missing, it records `needs_review`. Compatible events and
 permission fields vary across Gitea versions. Verification uses mock forge
 transports. The operator controls and recovery flows use REST in these stages.
+
+## CLI and MCP
+
+Use `adhd-hub login --hub URL` to save a CLI device session. Add `--hub URL`
+after `backlog` to select a different saved Hub. A normal CLI session can scan,
+inspect and draft. Applying, retrying, resuming or cancelling also requires a
+terminal, a typed project slug and the separate operator key. The CLI reads the
+key as hidden input. It never saves it.
+
+| Command | Effect |
+| --- | --- |
+| `adhd-hub backlog scan PROJECT` | Queue read-only discovery. Optional `--selector` limits the listing, and `--closed` includes closed issues. |
+| `adhd-hub backlog show SCAN_OR_PLAN` | Inspect a scan with overlap evidence or the stored plan. Scan items support `--cursor`, `--limit`, `--cluster` and `--kind`. |
+| `adhd-hub backlog plan SCAN` | Save a draft. Optional `--ai` requests provider advice where configured. |
+| `adhd-hub backlog set PLAN ISSUE --disposition migrate` | Edit one draft item. Use `--into` to select a destination or `--accept-ai` to adopt saved advice. |
+| `adhd-hub backlog apply PLAN` | Preview the local phase. Add `--apply` for interactive approval. To review remote reconciliation separately, add `--remote --issue NUMBER` for each selected issue. |
+| `adhd-hub backlog submit PLAN` | Create a pending action. Use `pending` to list actions and `approve ACTION` to review and approve one from a terminal. |
+| `adhd-hub backlog history --project PROJECT` | Read recent operations. Add `--plan PLAN` to narrow the list. Read durable per-issue detail with `status OPERATION`. |
+| `adhd-hub backlog retry PLAN ISSUE --operation OPERATION` | Inspect one issue's retry context. Add `--apply` to confirm the retry. `resume OPERATION` and `cancel OPERATION` also require `--apply` to change state. |
+| `adhd-hub backlog undo PLAN ISSUE` | Preview local detach. Add `--reopen` for remote recovery. `--apply` submits a separate pending action for approval. |
+| `adhd-hub backlog sources THREAD` | Read the primary source and retained associations. |
+
+Each command supports `--json`. Forge writes remain independently approved.
+See [Connect](connect.md) for device login and the
+[MCP tool contract](mcp-tool-contract.md) for agent access.
