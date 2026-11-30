@@ -47,7 +47,7 @@ def accept_advice(client, plan, number):
 def test_ai_rejects_recommendations_outside_the_advisory_contract(api, fields):
     client, hub, forge = api
     enabled_ai(hub)
-    forge.rows = [issue(1)]
+    forge.rows = [issue(1, title="[ADHD] Bug: Public problem")]
     forge.responder = lambda _: ai_reply(suggestion(**fields))
     scan_id = start_scan(client, hub)
     [before] = items(client, scan_id)
@@ -59,7 +59,10 @@ def test_ai_rejects_recommendations_outside_the_advisory_contract(api, fields):
     assert after["ai"] is None
     assert after["deterministic"] == before["deterministic"]
     plan = draft_plan(client, scan_id)
-    assert plan["items"][0]["disposition_source"] == "deterministic"
+    [protected] = plan["items"]
+    assert protected["disposition_source"] == "deterministic"
+    assert protected["disposition"] == "skip"
+    assert "public_bug" in protected["protection_flags"]
     reply = accept_advice(client, plan, 1)
     assert (reply.status_code, reply.json()["detail"]) == (422, "ai_suggestion_unavailable")
     assert client.get("/api/pending-actions").json() == []

@@ -40,8 +40,8 @@ collections with no next link.
 
 The 225-comment scan still returned `incomplete_read` because the timeline
 exceeded three detail pages. Durable snapshot capture has its own bounded page
-budget. A scan at its detail limit stays protected, and a snapshot at its own
-limit cannot be used as complete migration evidence.
+budget. Reads cut short by either limit stay protected and cannot serve as
+complete migration evidence.
 
 ### PR dependencies and merge order
 
