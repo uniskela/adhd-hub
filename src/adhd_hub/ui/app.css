@@ -2260,3 +2260,185 @@ dialog::backdrop { background: rgb(31 35 40 / .45); }
   .overflow-menu > summary { min-width: 44px; }
   .check-row, .switch { min-height: 44px; }
 }
+
+/* —— Forge Backlog Manager (calm wizard) —— */
+.backlog-view {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding-bottom: 2rem;
+}
+.backlog-wizard-wrap { overflow-x: auto; }
+.backlog-wizard {
+  display: flex;
+  gap: .35rem;
+  list-style: none;
+  margin: 0;
+  padding: .25rem 0 .5rem;
+}
+.backlog-wizard-step button {
+  min-height: 38px;
+  padding: .45rem .8rem;
+  border-radius: var(--radius, 10px);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-soft);
+}
+.backlog-wizard-step.is-current button {
+  background: var(--accent-soft);
+  color: var(--ink);
+  border-color: transparent;
+}
+.backlog-toolbar { flex-wrap: wrap; gap: .5rem; }
+.backlog-panel {
+  padding: 1rem 1.1rem 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: .85rem;
+}
+.backlog-panel h2 { margin: 0; font-size: 1.05rem; }
+.backlog-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: .75rem 1rem;
+}
+.backlog-filters label {
+  display: flex;
+  flex-direction: column;
+  gap: .35rem;
+  font-size: .9rem;
+}
+.backlog-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));
+  gap: .75rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.backlog-stat-grid li {
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 10px);
+  padding: .85rem 1rem;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: .2rem;
+}
+.backlog-stat-value { font-size: 1.35rem; font-weight: 650; }
+.backlog-stat-label { color: var(--muted); font-size: .85rem; }
+.backlog-empty {
+  padding: 1rem;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius, 10px);
+}
+.backlog-groups { display: flex; flex-direction: column; gap: .65rem; }
+.backlog-group {
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 10px);
+  padding: 0;
+  background: var(--bg);
+}
+.backlog-group > summary {
+  cursor: pointer;
+  padding: .85rem 1rem;
+  font-weight: 600;
+}
+.backlog-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: .65rem;
+  padding: 0 1rem 1rem;
+}
+.backlog-issue-card,
+.backlog-plan-row,
+.backlog-ai-card {
+  border: 1px solid var(--line-soft, var(--line));
+  border-radius: var(--radius, 10px);
+  padding: .85rem 1rem;
+  background: var(--surface);
+}
+.backlog-issue-card h3 { margin: .2rem 0 0; font-size: 1rem; }
+.backlog-chip {
+  display: inline-flex;
+  align-items: center;
+  margin-top: .4rem;
+  padding: .25rem .55rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  font-size: .8rem;
+}
+.backlog-chip-ai { color: var(--ink-soft); }
+.backlog-protected { margin-top: .75rem; }
+.backlog-protected-list {
+  margin: .5rem 0 0;
+  padding-left: 1.1rem;
+  display: flex;
+  flex-direction: column;
+  gap: .35rem;
+}
+.backlog-plan-list {
+  display: flex;
+  flex-direction: column;
+  gap: .85rem;
+}
+.backlog-plan-row.is-locked { opacity: .92; }
+.backlog-plan-row label {
+  display: flex;
+  flex-direction: column;
+  gap: .3rem;
+  margin-top: .55rem;
+}
+.backlog-compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 1rem;
+}
+.backlog-compare section {
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 10px);
+  padding: .9rem 1rem;
+  background: var(--bg);
+}
+.backlog-compare dl {
+  display: grid;
+  gap: .55rem;
+  margin: .75rem 0 0;
+}
+.backlog-compare dt { color: var(--muted); font-size: .8rem; }
+.backlog-compare dd { margin: .15rem 0 0; }
+.backlog-preview,
+.backlog-progress,
+.backlog-history,
+.backlog-sources {
+  padding: .25rem 0;
+}
+.backlog-steps {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: .92rem;
+}
+.backlog-steps th,
+.backlog-steps td {
+  text-align: left;
+  padding: .45rem .5rem;
+  border-bottom: 1px solid var(--line-soft, var(--line));
+}
+.backlog-history,
+.backlog-sources {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: .55rem;
+}
+.backlog-recovery-actions { flex-wrap: wrap; }
+@media (max-width: 720px) {
+  .backlog-wizard { gap: .25rem; }
+  .backlog-wizard-step button { padding: .4rem .65rem; font-size: .85rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .backlog-view * { transition: none !important; animation: none !important; }
+}

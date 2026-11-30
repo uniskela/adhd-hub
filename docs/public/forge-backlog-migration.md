@@ -5,6 +5,26 @@ plan version, source revisions, destinations, and policy are bound to an approva
 hash. Local migration uses read-only forge calls. It preserves the difference
 between a forge issue's state and the status of the Hub work it describes.
 
+## Use the Hub Backlog screen
+
+When backlog support is enabled on the Hub, open **Backlog** from the main
+navigation or **Issue sync → Open backlog**. The wizard stays read-only until you
+approve a pending action with an interactive session and the operator key.
+
+1. Scan the connected repository, then review overview counts and clustered
+   suggestions. Filters cover disposition, source, labels, workstream, and review
+   status. Protected issues stay visibly protected.
+2. Optionally choose **Analyse with AI**. Suggestions show evidence and
+   uncertainty, stay editable or dismissible, and never replace the deterministic
+   plan on their own.
+3. Edit the draft plan, preview local import, then approve. Progress and recovery
+   labels come from the Hub operation record — not from optimistic UI state.
+4. After verified local results, preview eligible forge changes separately and
+   approve only when the counted closes and comments match.
+
+Bulk hints never preselect protected or destructive actions. Cancel at any
+confirmation dialog leaves the plan unchanged.
+
 ## Prepare and apply a local plan
 
 1. Scan the project repository, then create a plan with `POST /api/backlog/plans`.
