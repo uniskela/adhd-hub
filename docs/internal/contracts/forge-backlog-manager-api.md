@@ -1,7 +1,7 @@
 # Forge Backlog Manager API v1
 
 FBM-01 and FBM-02 implement the scanner and draft recommendations described in
-[architecture PR #371](https://github.com/uniskela/adhd-hub/pull/371/files).
+[draft architecture PR #371](https://github.com/uniskela/adhd-hub/pull/371/files).
 The response envelopes use `schema_version: 1`. The enabled Hub's
 `/openapi.json` describes the request and response schemas. The endpoints use
 existing Hub bearer or browser-session authentication.
@@ -52,6 +52,15 @@ usable timeline API. Rate limiting retries up to twice when
 the wait is at most five seconds. Longer waits return a retry hint and the
 scan retains completed reads.
 
+On Gitea 1.22.6 an empty or exhausted timeline is JSON `null`. This is valid
+for the Gitea timeline only and requires no next page. That version's comments
+endpoint can ignore `limit` and `page`. The reader accepts a bounded first
+collection when the reported issue comment count agrees, every comment has a
+unique identity, and there is no next link. Otherwise pagination must establish
+complete coverage. Duplicate identities, contradictory pagination and count
+mismatches leave the read incomplete. Durable capture checks issue and
+repository identity again after the detail reads.
+
 Each item contains the canonical provider, host, owner, repository and issue
 number, an identity-derived URL, labels, milestone, role, comment count,
 limited structured continuity, a source body hash and a source revision. The
@@ -97,12 +106,36 @@ AI uses serial batches of up to ten allowlisted-author issues, with up to
 twenty batches and a ten-minute deadline per job. Each chat request uses the
 configured timeout. The provider receives bounded, scrubbed issue text and
 opaque references. It receives neither comment text nor Hub thread text.
+Issue text remains untrusted even if it passes the advisory input filter.
+An actionable cluster reference must match the issue's supplied deterministic
+cluster reference, and a thread must match its supplied candidate references.
+Other relationships can remain advisory. Provider output cannot grant
+authorization or bypass deterministic protection.
+
 An issue's freshly fetched revision must match the scan to be sent. Repository
 identity and visibility are verified before each provider attempt. An
 unchanged batch may reuse validated results for up to 30 days. Job results
 record the provider host, model, field names, and one payload hash per sent batch.
 Provider failures, cancellation, malformed data and invalid refs leave deterministic
 recommendations available. Drafts perform no forge operations.
+
+## Recovery contracts
+
+A local detach after a forward forge effect requires verified compensation
+for that exact operation. The recovery's postcheck must contain a complete
+open-state snapshot. Where that check is required, the detach item includes
+`recovery_snapshot_id` and binds it into the approval hash. Preview, approval
+and execution re-read the source and reject drift with
+`409 recovery_source_changed` at the API boundary, or the matching step error
+in the worker. Pending or incomplete compensation returns
+`remote_recovery_required`. Local destination checks still apply.
+
+An opted-in backup gate requires evidence from an encrypted CLI export newer
+than the relevant local verification. The receipt is bound to the exported
+file's filesystem identity. Plain ZIPs, old receipts without encryption
+evidence, and changed files yield `backlog_backup_required`.
+See the [proposed decision addendum](forge-backlog-manager-decision-addendum.md)
+for the open owner decisions.
 
 ## CLI and MCP additions
 

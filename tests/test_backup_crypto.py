@@ -125,3 +125,22 @@ def test_oversized_scrypt_params_rejected() -> None:
     archive = b"ADHDHUB1" + len(meta).to_bytes(4, "big") + meta + b"not-a-fernet-token"
     with pytest.raises(ValueError, match="KDF parameters"):
         decrypt_backup(archive, "any")
+
+
+def test_backup_cli_prompts_without_putting_passphrase_in_arguments(monkeypatch):
+    import getpass
+    import sys
+
+    from adhd_hub.cli import _backup_passphrase, build_parser
+
+    parser = build_parser()
+    commands = [("export",), ("import", "archive.enc")]
+    for command in commands:
+        args = parser.parse_args([*command, "--prompt-passphrase"])
+        assert args.passphrase is None
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+        with pytest.raises(SystemExit, match="requires an interactive terminal"):
+            _backup_passphrase(args)
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr(getpass, "getpass", lambda _: "disposable archive passphrase")
+        assert _backup_passphrase(args) == "disposable archive passphrase"

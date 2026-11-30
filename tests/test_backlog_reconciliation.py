@@ -19,7 +19,7 @@ from test_backlog_migration import (
     _wait,
 )
 
-from adhd_hub.backlog import migration
+from adhd_hub.backlog import migration, service
 from adhd_hub.backlog.reconciliation import LABEL
 
 pytest_plugins = ["test_backlog_migration"]
@@ -31,6 +31,10 @@ ACTOR = "forge-operator"
 
 @pytest.fixture
 def remote(sandbox, monkeypatch):
+    return _prepare_remote(sandbox, monkeypatch)
+
+
+def _prepare_remote(sandbox, monkeypatch):
     api, state, start = sandbox
     path, _ = _draft(api)
     applied = _wait(api, _ok(_approve(api, _submit(api, path))))
@@ -76,6 +80,8 @@ def remote(sandbox, monkeypatch):
                 return httpx.Response(200, json=label)
             if suffix == "/labels":
                 return httpx.Response(200, json=[label])
+            if suffix == "/issues":
+                return httpx.Response(200, json=[state.issue])
             if suffix == f"/issues/{NUMBER}":
                 return httpx.Response(200, json=state.issue, headers={"ETag": '"issue-7"'})
             if suffix == f"/issues/{NUMBER}/comments":
@@ -161,6 +167,7 @@ def remote(sandbox, monkeypatch):
         return httpx.Client(transport=httpx.MockTransport(transport), **kwargs)
 
     monkeypatch.setattr(migration, "httpx", SimpleNamespace(Client=forge_client))
+    monkeypatch.setattr(service, "httpx", SimpleNamespace(Client=forge_client))
     api.hub.settings.backlog_remote_projects = ["demo"]
     return api, state, path, start
 
@@ -407,23 +414,36 @@ def test_restart_reconciles_durable_intent_without_replaying(
         assert _actions(state) == ["label", "comment", "close"]
 
 
-def test_recovers_when_readback_is_unavailable_after_provider_success(remote):
+@pytest.mark.parametrize(
+    ("write_step", "ack_lost"),
+    [("close", False), ("label", True), ("comment", True), ("close", True)],
+)
+def test_recovers_when_readback_is_unavailable_after_provider_success(remote, write_step, ack_lost):
     api, state, path, _ = remote
 
-    def succeed_then_fail_reads(boundary, _request):
+    def succeed_then_fail_reads(boundary, request):
         if boundary == "after":
             state.preflight = 503
+            if ack_lost:
+                raise httpx.ReadTimeout("write acknowledgement lost", request=request)
 
-    state.hooks["close"] = succeed_then_fail_reads
+    state.hooks[write_step] = succeed_then_fail_reads
     result = _wait(api, _ok(_approve_remote(api, _pending(api, path))))
-    close = _steps(result)["close"]
-    assert close["status"] == "failed_retryable"
-    assert close["last_error_code"] == "remote_readback_unavailable"
-    assert close["result"]["delivery"] == "acknowledged"
+    step = _steps(result)[write_step]
+    assert step["status"] == "failed_retryable"
+    assert step["last_error_code"] == "remote_readback_unavailable"
+    assert step["result"]["delivery"] == ("in_flight" if ack_lost else "acknowledged")
+    writes = ["label", "comment", "close"]
+    assert _actions(state) == writes[: writes.index(write_step) + 1]
+
     state.preflight = 200
+    state.hooks.clear()
     resumed = _wait(api, _ok(_retry(api, path, result["id"]), 202))
     assert resumed["status"] == "completed"
-    assert _actions(state) == ["label", "comment", "close"]
+    assert _steps(resumed)[write_step]["result"]["mutated"] is True
+    assert _actions(state) == writes
+    assert state.issue["state"] == "closed"
+    assert len(state.comments) == 2
 
 
 def test_recovery_preview_does_not_reopen_an_edited_issue(remote):
@@ -494,21 +514,44 @@ def test_stale_source_reapproval_archives_new_revision_without_changing_continui
 
 
 def test_optional_backup_gate_requires_fresh_cli_archive(remote, monkeypatch, tmp_path):
+    import os
     from argparse import Namespace
 
     from adhd_hub import cli
-    from adhd_hub.backup import import_data_dir
+    from adhd_hub.backup import import_data_dir, is_encrypted_backup
     from adhd_hub.store import Store
 
     api, state, path, _ = remote
     api.hub.settings.backlog_require_backup_projects = ["demo"]
     missing = api.agent.post(f"{path}/preview", json=SELECTION)
     assert (missing.status_code, missing.json()["detail"]) == (409, "backlog_backup_required")
-    output = tmp_path / "migration-backup.zip"
+    output = tmp_path / "migration-backup.enc"
     monkeypatch.setattr(cli, "load_settings", lambda _config: api.hub.settings)
     assert cli.cmd_export(Namespace(config=None, passphrase=None, output=output)) == 0
+    assert not is_encrypted_backup(output.read_bytes())
+    plain = api.agent.post(f"{path}/preview", json=SELECTION)
+    assert (plain.status_code, plain.json()["detail"]) == (409, "backlog_backup_required")
+    assert not state.writes
+
+    # An old receipt with matching metadata cannot attest to encryption.
+    from adhd_hub.backlog.backup_evidence import _KEY, _signature
+    from adhd_hub.backlog.journal import stamp
+
+    receipt = {"path": str(output), "signature": _signature(output.stat()), "cutoff": stamp()}
+    with api.hub.store._conn() as conn:
+        conn.execute("INSERT INTO meta (key,value) VALUES (?,?)", (_KEY, json.dumps(receipt)))
+    legacy = api.agent.post(f"{path}/preview", json=SELECTION)
+    assert (legacy.status_code, legacy.json()["detail"]) == (409, "backlog_backup_required")
+
+    passphrase = "disposable archive passphrase"
+    args = Namespace(config=None, passphrase=passphrase, output=tmp_path / "fresh.enc")
+    assert cli.cmd_export(args) == 0
+    output = args.output
+    assert is_encrypted_backup(output.read_bytes())
+    if os.name == "posix":
+        assert output.stat().st_mode & 0o077 == 0
     restored = tmp_path / "backup-restore"
-    import_data_dir(restored, output.read_bytes())
+    import_data_dir(restored, output.read_bytes(), passphrase=passphrase)
     with Store(restored / "hub.sqlite3")._conn() as conn:
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert conn.execute(
@@ -517,11 +560,42 @@ def test_optional_backup_gate_requires_fresh_cli_archive(remote, monkeypatch, tm
         assert conn.execute("SELECT 1 FROM thread_source_links").fetchone()
     action = _pending(api, path)
     assert action["payload"]["manifest"]["require_backup"] is True
+    original = output.stat()
+    with output.open("r+b") as stream:
+        first = stream.read(1)
+        stream.seek(0)
+        stream.write(bytes([first[0] ^ 0xFF]))
+    os.utime(output, ns=(original.st_atime_ns, original.st_mtime_ns))
+    assert _approve_remote(api, action).json()["detail"] == "backlog_backup_required"
+    assert not state.writes
+
     output.unlink()
     assert _approve_remote(api, action).json()["detail"] == "backlog_backup_required"
     assert not state.writes
-    assert cli.cmd_export(Namespace(config=None, passphrase=None, output=output)) == 0
+
+    output.write_bytes(b"invalid backup archive")
+    assert _approve_remote(api, action).json()["detail"] == "backlog_backup_required"
+    assert not state.writes
+
+    assert cli.cmd_export(args) == 0
     assert _wait(api, _ok(_approve_remote(api, action)))["status"] == "completed"
+
+
+def test_backup_before_local_verification_blocks_remote_preview(sandbox, monkeypatch, tmp_path):
+    from argparse import Namespace
+
+    from adhd_hub import cli
+
+    api, _, _ = sandbox
+    api.hub.settings.backlog_require_backup_projects = ["demo"]
+    monkeypatch.setattr(cli, "load_settings", lambda _config: api.hub.settings)
+    args = Namespace(config=None, passphrase="disposable archive passphrase", output=tmp_path / "old.enc")
+    assert cli.cmd_export(args) == 0
+
+    api, state, path, _ = _prepare_remote(sandbox, monkeypatch)
+    stale = api.agent.post(f"{path}/preview", json=SELECTION)
+    assert (stale.status_code, stale.json()["detail"]) == (409, "backlog_backup_required")
+    assert not state.writes
 
 
 def test_recovery_accepts_provider_milestone_counter_changes(remote):
@@ -574,7 +648,7 @@ def test_refreshed_snapshot_requires_export_after_commit(remote, monkeypatch, tm
     api, state, path, _ = remote
     api.hub.settings.backlog_require_backup_projects = ["demo"]
     monkeypatch.setattr(cli, "load_settings", lambda _config: api.hub.settings)
-    args = Namespace(config=None, passphrase=None, output=tmp_path / "archive.zip")
+    args = Namespace(config=None, passphrase="disposable archive passphrase", output=tmp_path / "archive.enc")
     assert cli.cmd_export(args) == 0
     state.issue["body"] += "\nNew source revision"
     selection = SELECTION | {"refresh_source": {"reason": "Reviewed the new revision."}}
@@ -647,3 +721,215 @@ def test_database_restore_excludes_in_flight_writes_and_preserves_reconciliation
     )
     assert _wait(restarted, resumed)["status"] == "completed"
     assert _actions(state) == ["label", "comment", "close"]
+
+
+def _start_recovery(api, path):
+    assert _wait(api, _ok(_approve_remote(api, _pending(api, path))))["status"] == "completed"
+    return _ok(api.agent.post(f"{path}/items/{NUMBER}/reopen"))["action"]
+
+
+def _detach_after_recovery(api, path):
+    detach = f"{path}/items/{NUMBER}/detach"
+    preview = _ok(api.agent.post(detach, params={"preview_only": True}))
+    assert preview["items"][0]["preview"]["action"] == "dismiss"
+    action = _ok(api.agent.post(detach))["action"]
+    detached = _wait(api, _ok(_approve(api, action)))
+    assert detached["status"] == "completed"
+    assert _ok(_approve(api, action))["operation_id"] == detached["id"]
+    return detach
+
+
+def test_verified_reopen_allows_local_detach_and_inbox_resume(remote, monkeypatch):
+    from adhd_hub.forge.config import ForgeConfig
+
+    api, state, path, _ = remote
+    action = _start_recovery(api, path)
+    recovery = _wait(api, _ok(_approve_remote(api, action)))
+    assert recovery["status"] == "completed"
+    assert _ok(_approve_remote(api, action))["operation_id"] == recovery["id"]
+
+    cfg = ForgeConfig(
+        provider=state.provider,
+        base_url="https://git.test/api/v1" if state.provider == "gitea" else "https://api.github.com",
+        token="fixture-read-token", owner="demo", repo="board", board_enabled=True,
+        board_inbox_enabled=True, board_inbox_authors=["agent"],
+    )
+    project_config = api.hub._forge.forge_config
+    monkeypatch.setattr(
+        api.hub._forge, "forge_config", lambda slug=None: project_config(slug) if slug else cfg
+    )
+    board = SimpleNamespace(list_inbox_issues=lambda **_: [state.issue])
+    monkeypatch.setattr(api.hub._forge, "_board", lambda _: board)
+    assert api.hub.import_forge_inbox(close_imported=False)["skipped_issues"][0]["reason"] == (
+        "already_associated"
+    )
+
+    detach = _detach_after_recovery(api, path)
+    assert api.agent.post(detach, params={"preview_only": True}).status_code == 409
+    assert api.hub.store.get_thread(state.thread_id).status == "dismissed"
+    first = api.hub.import_forge_inbox(close_imported=False)
+    [imported] = first["imported"]
+    assert imported["thread_id"] != state.thread_id
+    assert api.hub.import_forge_inbox(close_imported=False)["imported"] == []
+    with api.hub.store._conn() as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM threads WHERE external_issue_number=?", (NUMBER,)
+        ).fetchone()[0] == 1
+        assert conn.execute(
+            "SELECT count(*) FROM backlog_operations WHERE phase IN ('remote','reopen')"
+        ).fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("step", ["reopen", "unlabel"])
+def test_incomplete_recovery_blocks_detach(remote, step):
+    api, state, path, _ = remote
+    action = _start_recovery(api, path)
+    state.hooks[step] = lambda boundary, _: httpx.Response(403) if boundary == "before" else None
+    operation = _wait(api, _ok(_approve_remote(api, action)))
+    assert operation["status"] == "completed_with_failures"
+    assert state.issue["state"] == ("closed" if step == "reopen" else "open")
+    reply = api.agent.post(f"{path}/items/{NUMBER}/detach", params={"preview_only": True})
+    assert (reply.status_code, reply.json()["detail"]) == (409, "remote_recovery_required")
+
+
+def test_lost_reopen_ack_blocks_detach_until_verified(remote):
+    api, state, path, _ = remote
+    action = _start_recovery(api, path)
+
+    def lose_response(boundary, request):
+        if boundary == "after":
+            state.preflight = 503
+            raise httpx.ReadTimeout("fixture response lost", request=request)
+
+    state.hooks["reopen"] = lose_response
+    operation = _wait(api, _ok(_approve_remote(api, action)))
+    assert _steps(operation)["reopen"]["result"]["delivery"] == "in_flight"
+    reply = api.agent.post(f"{path}/items/{NUMBER}/detach", params={"preview_only": True})
+    assert (reply.status_code, reply.json()["detail"]) == (409, "remote_recovery_required")
+    state.preflight = 200
+    state.hooks.clear()
+    assert _wait(api, _ok(_retry(api, path, operation["id"]), 202))["status"] == "completed"
+    _detach_after_recovery(api, path)
+    assert _actions(state).count("reopen") == 1
+
+
+def test_restart_after_reopen_dispatch_preserves_detach_gate(remote, monkeypatch):
+    api, state, path, start = remote
+    action = _start_recovery(api, path)
+    runner = api.hub.backlog.migration
+
+    class WorkerExited(BaseException):
+        pass
+
+    dispatch = runner.remote._dispatch
+
+    def exit_after_dispatch(forge, step, entry, etag):
+        dispatch(forge, step, entry, etag)
+        if step == "reopen":
+            raise WorkerExited
+
+    with monkeypatch.context() as injected:
+        injected.setattr(runner, "_enqueue", lambda _: {})
+        op_id = _ok(_approve_remote(api, action))["operation_id"]
+        injected.setattr(runner.remote, "_dispatch", exit_after_dispatch)
+        with pytest.raises(WorkerExited):
+            runner.run(op_id)
+    with api.hub.store._conn() as conn:
+        conn.execute("UPDATE backlog_operations SET lease_expires_at=0 WHERE id=?", (op_id,))
+    api.hub._forge_jobs.shutdown(wait=True)
+    restarted = start()
+    assert state.issue["state"] == "open"
+    blocked = restarted.agent.post(f"{path}/items/{NUMBER}/detach", params={"preview_only": True})
+    assert (blocked.status_code, blocked.json()["detail"]) == (409, "remote_recovery_required")
+    receipt = _ok(
+        restarted.browser.post(f"/api/backlog/operations/{op_id}/resume", headers=OPERATOR), 202
+    )
+    assert _wait(restarted, receipt)["status"] == "completed"
+    _detach_after_recovery(restarted, path)
+    assert _actions(state).count("reopen") == 1
+
+
+@pytest.mark.parametrize("change", ["local_note", "remote_comment", "remote_closed"])
+def test_changes_after_verified_reopen_block_detach(remote, change):
+    api, state, path, _ = remote
+    assert _wait(api, _ok(_approve_remote(api, _start_recovery(api, path))))["status"] == "completed"
+    endpoint = f"{path}/items/{NUMBER}/detach"
+    action = _ok(api.agent.post(endpoint))["action"]
+    if change == "local_note":
+        api.hub.store.add_progress_note("demo", "Newer progress", thread_id=state.thread_id)
+        expected = "detach_destination_changed"
+    else:
+        if change == "remote_comment":
+            # The issue count and timestamp can stay the same on an independent edit.
+            state.comments[0]["body"] = "Contributor revised their comment"
+        else:
+            state.issue["state"] = "closed"
+        expected = "recovery_source_changed"
+    result = _approve(api, action)
+    assert (result.status_code, result.json()["detail"]) == (409, expected)
+    assert api.hub.store.get_thread(state.thread_id).status == "open"
+
+
+def test_worker_rechecks_remote_recovery_after_detach_approval(remote, monkeypatch):
+    api, state, path, _ = remote
+    assert _wait(api, _ok(_approve_remote(api, _start_recovery(api, path))))["status"] == "completed"
+    action = _ok(api.agent.post(f"{path}/items/{NUMBER}/detach"))["action"]
+    runner = api.hub.backlog.migration
+    monkeypatch.setattr(runner, "_enqueue", lambda _: {})
+    op_id = _ok(_approve(api, action))["operation_id"]
+    state.comments[0]["body"] = "External update after approval"
+    runner.run(op_id)
+    operation = _ok(api.agent.get(f"/api/backlog/operations/{op_id}"))
+    assert _steps(operation)["detach"]["last_error_code"] == "recovery_source_changed"
+    assert api.hub.store.get_thread(state.thread_id).status == "open"
+
+
+def test_concurrent_recovery_approvals_reverse_effects_once(remote):
+    api, state, path, _ = remote
+    action = _start_recovery(api, path)
+    barrier = Barrier(2)
+    entered, release = Event(), Event()
+
+    def hold_reopen(boundary, _):
+        if boundary == "before":
+            entered.set()
+            assert release.wait(5)
+
+    state.hooks["reopen"] = hold_reopen
+
+    def approve(_):
+        barrier.wait(timeout=5)
+        return _ok(_approve_remote(api, action))
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            first, second = sorted(workers.map(approve, range(2)), key=lambda row: "job_id" not in row)
+        assert entered.wait(5)
+        assert second["already_resolved"] and second["operation_id"] == first["operation_id"]
+        blocked = api.agent.post(f"{path}/items/{NUMBER}/detach", params={"preview_only": True})
+        assert (blocked.status_code, blocked.json()["detail"]) == (409, "remote_recovery_required")
+    finally:
+        release.set()
+    assert _wait(api, first)["status"] == "completed"
+    _detach_after_recovery(api, path)
+    assert _actions(state).count("reopen") == 1
+
+
+def test_verified_recovery_is_bound_to_its_migration_cycle(remote):
+    api, state, path, _ = remote
+    state.account = "agent"
+    assert _wait(api, _ok(_approve_remote(api, _start_recovery(api, path))))["status"] == "completed"
+    _detach_after_recovery(api, path)
+
+    newer, _ = _draft(api)
+    local = _wait(api, _ok(_approve(api, _submit(api, newer))))
+    assert local["status"] == "completed", _steps(local)
+    second_thread = _steps(local)["verify"]["result"]["thread_id"]
+    assert second_thread != state.thread_id
+    assert api.hub.store.get_thread(state.thread_id).status == "dismissed"
+    action = _start_recovery(api, newer)
+    blocked = api.agent.post(f"{newer}/items/{NUMBER}/detach", params={"preview_only": True})
+    assert (blocked.status_code, blocked.json()["detail"]) == (409, "remote_recovery_required")
+    assert _wait(api, _ok(_approve_remote(api, action)))["status"] == "completed"
+    _detach_after_recovery(api, newer)
+    assert _actions(state).count("close") == _actions(state).count("reopen") == 2

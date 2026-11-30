@@ -13,14 +13,19 @@ from adhd_hub.backlog.journal import OperationError
 _KEY = "backlog_last_durable_export"
 
 
-def _signature(path):
-    info = path.stat()
-    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+def _signature(info):
+    # A write followed by restoring the mtime still changes the inode's ctime.
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 
-def record_export(db_path, archive, cutoff):
+def record_encrypted_export(db_path, archive, cutoff, file_info):
     artifact = archive.resolve(strict=True)
-    receipt = {"path": str(artifact), "signature": _signature(artifact), "cutoff": cutoff}
+    signature = _signature(file_info)
+    if _signature(artifact.stat()) != signature:
+        raise OSError("Encrypted backup changed before its receipt could be recorded")
+    receipt = {
+        "encrypted": True, "path": str(artifact), "signature": signature, "cutoff": cutoff,
+    }
     with closing(sqlite3.connect(db_path)) as conn, conn:
         conn.execute(
             """INSERT INTO meta (key,value) VALUES (?,?)
@@ -35,8 +40,10 @@ def require_export(conn, verified_at):
         try:
             receipt = json.loads(row["value"])
             if (
-                datetime.fromisoformat(receipt["cutoff"]) > datetime.fromisoformat(verified_at)
-                and _signature(Path(receipt["path"])) == receipt["signature"]
+                isinstance(receipt, dict)
+                and receipt.get("encrypted") is True
+                and datetime.fromisoformat(receipt["cutoff"]) > datetime.fromisoformat(verified_at)
+                and _signature(Path(receipt["path"]).stat()) == receipt["signature"]
             ):
                 return
         except (OSError, ValueError, TypeError, KeyError):

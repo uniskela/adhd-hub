@@ -35,6 +35,7 @@ from adhd_hub.models import Thread
 from adhd_hub.overlap import normalize_goal
 from adhd_hub.work_identity import ExternalIdentity, normalize_external_identity
 
+MAX_COMMENT_ROWS = 2000
 _DETAIL_PAGES = 3
 _DETAIL_REQUEST_LIMIT = 100
 _MAX_WAIT_SECONDS = 5
@@ -233,20 +234,53 @@ class ForgeReader:
     def issue(self, number: int) -> dict:
         return self.json(self.get(f"{self.repository_url}/issues/{number}"), dict)
 
-    def issue_details(self, number: int, resource: str):
+    def issue_details(
+        self, number: int, resource: str, *, expected_comments: int | None = None,
+        row_budget: int | None = None,
+    ):
         gitea = self.cfg.provider == ForgeProvider.gitea
         size = 50 if gitea else 100
-        for page in range(1, _DETAIL_PAGES + 1):
+        scan = row_budget is None
+        page_budget = _DETAIL_PAGES if scan else (row_budget - 1) // size + 2
+        seen = set()
+        for page in range(1, page_budget + 1):
             response = self.get(
                 f"{self.repository_url}/issues/{number}/{resource}",
                 {"limit" if gitea else "per_page": size, "page": page},
-                detail=True,
+                detail=scan,
             )
-            rows = self.json(response, list)
-            if any(not isinstance(row, dict) for row in rows):
-                raise ScanReadError("invalid_payload")
-            yield from rows
-            if not more_pages(response, len(rows), size):
+            nullable = gitea and resource == "timeline"
+            rows = self.json(response, (list, type(None)) if nullable else list) or []
+            has_next = more_pages(response, len(rows), size)
+            # Gitea 1.22.6 ignores limit/page on comments. Only an independently
+            # corroborated count can distinguish the full collection from a partial page.
+            whole_collection = (
+                gitea and resource == "comments" and page == 1
+                and expected_comments == len(rows) <= MAX_COMMENT_ROWS
+                and "next" not in response.links
+            )
+            if len(rows) > size and not whole_collection:
+                raise ScanReadError("detail_truncated")
+
+            inconsistent = not rows and has_next
+            for row in rows:
+                if not isinstance(row, dict):
+                    inconsistent = True
+                    continue
+                if resource == "comments":
+                    remote_id = _remote_id(row.get("id"))
+                    if remote_id is None or remote_id in seen:
+                        inconsistent = True
+                        continue
+                    seen.add(remote_id)
+                yield row
+            if inconsistent or (
+                expected_comments is not None and len(seen) > expected_comments
+            ):
+                raise ScanReadError("detail_incomplete")
+            if whole_collection or not has_next:
+                if expected_comments is not None and len(seen) != expected_comments:
+                    raise ScanReadError("detail_incomplete")
                 return
         raise ScanReadError("detail_truncated")
 
@@ -256,6 +290,20 @@ def more_pages(response: httpx.Response, count: int, size: int) -> bool:
     if response.headers.get("Link"):
         return "next" in response.links
     return count >= size
+
+
+def _remote_id(value: object) -> str | None:
+    if type(value) is int and 0 < value < 2**63:
+        return str(value)
+    if (
+        isinstance(value, str)
+        and 0 < len(value) <= 128
+        and value.isascii()
+        and value.isprintable()
+        and value.strip() == value
+    ):
+        return value
+    return None
 
 
 def _login(raw: dict) -> str:
@@ -411,13 +459,10 @@ def _enrich(reader: ForgeReader, item: ScanItem, trusted: set[str]):
     flags = set(item.protection_flags)
     number = item.identity.number
     if item.comment_count:
-        comments = list(reader.issue_details(number, "comments"))
-        if any(_login(row) not in trusted for row in comments):
-            flags.add(ProtectionFlag.external_participants)
-        count = len({str(row["id"]) for row in comments if row.get("id") is not None})
-        if count != item.comment_count or count != len(comments):
-            flags.add(ProtectionFlag.incomplete_read)
-        item.protection_flags = sorted(flags)
+        for row in reader.issue_details(number, "comments", expected_comments=item.comment_count):
+            if _login(row) not in trusted:
+                flags.add(ProtectionFlag.external_participants)
+                item.protection_flags = sorted(flags)
     for event in reader.issue_details(number, "timeline"):
         if (event.get("event") or event.get("type")) in {"pin", "pinned"}:
             flags.add(ProtectionFlag.pinned)

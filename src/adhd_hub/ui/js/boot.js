@@ -14,7 +14,7 @@ import { refreshSyncHealth, retryForgeSync } from './sync-health.js';
 import { registerPwaUpdates } from './pwa-update.js';
 import { bindOverlapReview, setOverlapHooks } from './overlap.js';
 import { bindClockOff } from './clock-off.js';
-import { bindBacklog, openBacklog, refreshBacklogAvailability, loadThreadSources } from './backlog.js';
+import { bindBacklog, openBacklog, loadThreadSources } from './backlog.js';
 
 initRepoLinks();
 setOverlapHooks({
@@ -454,7 +454,6 @@ loadAuthStatus().then(() => tryAuth())
   .then(async (ok) => {
     if (!ok) return;
     await loadAll();
-    refreshBacklogAvailability().catch(() => {});
     const threadId = requestedThreadId();
     if (threadId) await chooseThread(threadId);
     openShareCaptureIfRequested();

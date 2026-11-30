@@ -1,6 +1,7 @@
 """Exercise the dashboard against a temporary hub (requires Playwright + Chromium).
 
 Run: uv run --with playwright python scripts/browser_smoke.py
+Use --backlog-auth-only for the focused interactive sign-in regression.
 Optional: ADHD_HUB_BROWSER_EXECUTABLE=/path/to/chromium
 Screenshots: ADHD_HUB_SCREENSHOT_DIR=/tmp/adhd-hub-preview (default)
 """
@@ -25,6 +26,70 @@ from playwright.sync_api import expect, sync_playwright
 
 _CALENDAR_SUMMARY = "#completion-calendar > summary"
 _CALENDAR_BODY = ".completion-calendar-body"
+
+
+def backlog_auth_regression(page, base, token):
+    nav = page.locator('[data-screen="backlog"][data-backlog-enabled]').first
+    gate = page.locator("#login-gate")
+    shell = page.locator("#app-shell")
+
+    def sign_in(value):
+        expect(gate).to_be_visible()
+        page.locator("#login-token").fill(value)
+        page.get_by_role("button", name="Sign in", exact=True).click()
+
+    def sign_out():
+        page.get_by_role("button", name="Settings", exact=True).click()
+        page.get_by_role("tab", name="Account", exact=True).click()
+        page.locator("#btn-logout").click()
+        expect(gate).to_be_visible()
+        assert nav.get_attribute("hidden") is not None
+
+    page.goto(base + "/ui")
+    page.evaluate("window.backlogLoginRegression = true")
+    sign_in("wrong")
+    expect(page.locator("#login-error")).to_contain_text("not accepted")
+    sign_in(token)
+    expect(shell).to_be_visible()
+    expect(nav).to_be_visible()
+    assert page.evaluate("window.backlogLoginRegression") is True
+    sign_out()
+
+    def availability_handler(response):
+        def handle(route):
+            if response in {"enabled", "disabled"}:
+                route.fulfill(json={"backlog_available": response == "enabled"})
+            elif response == "failed":
+                route.abort()
+            else:
+                route.fulfill(status=401 if response == "expired" else 403, json={})
+        return handle
+
+    endpoint = "**/api/ai/config"
+    for response in ("disabled", "forbidden", "failed", "expired", "enabled"):
+        availability = availability_handler(response)
+        page.route(endpoint, availability)
+        if response == "failed":
+            with page.expect_event("requestfailed", predicate=lambda req: req.url.endswith("/api/ai/config")):
+                sign_in(token)
+        else:
+            with page.expect_response(endpoint) as request:
+                sign_in(token)
+            request.value.finished()
+        if response == "expired":
+            expect(gate).to_be_visible()
+            expect(page.locator("#login-error")).to_contain_text("Your session ended")
+            assert nav.get_attribute("hidden") is not None
+        else:
+            expect(shell).to_be_visible()
+            if response == "enabled":
+                expect(nav).to_be_visible()
+            else:
+                expect(nav).to_be_hidden()
+            sign_out()
+        page.unroute(endpoint, availability)
+    assert page.evaluate("window.backlogLoginRegression") is True
+    print("PASS: Backlog availability on interactive sign-in, re-login, errors and session expiry")
 
 
 def main():
@@ -142,6 +207,11 @@ def main():
                     executable_path=os.environ.get("ADHD_HUB_BROWSER_EXECUTABLE"),
                     args=["--no-sandbox"],
                 )
+                if "--backlog-auth-only" in sys.argv:
+                    page = browser.new_page(service_workers="block", viewport={"width": 1440, "height": 1080})
+                    backlog_auth_regression(page, base, token)
+                    browser.close()
+                    return
                 page = browser.new_page(
                     viewport={"width": 1440, "height": 1080}, reduced_motion="reduce"
                 )
