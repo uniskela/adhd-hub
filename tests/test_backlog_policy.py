@@ -227,7 +227,7 @@ def test_unassigned_reference_stays_advisory_and_does_not_block_other_plan_items
     assert [entry["number"] for entry in preview["items"]] == [2]
 
 
-def test_cli_export_records_backup_required_by_saved_policy(sandbox, tmp_path, monkeypatch):
+def test_cli_records_encrypted_export_required_by_saved_policy(sandbox, tmp_path, monkeypatch):
     from argparse import Namespace
 
     from adhd_hub import cli
@@ -238,9 +238,14 @@ def test_cli_export_records_backup_required_by_saved_policy(sandbox, tmp_path, m
     assert not api.hub.settings.backlog_require_backup_projects
     assert policy_needs_export(api.hub.settings.db_path)
     monkeypatch.setattr(cli, "load_settings", lambda path: api.hub.settings)
-    output = tmp_path / "policy-required.zip"
-    assert cli.cmd_export(Namespace(config=None, passphrase=None, output=output)) == 0
+    output = tmp_path / "policy-required.enc"
+    args = Namespace(config=None, passphrase=None, output=output)
+    assert cli.cmd_export(args) == 0
     assert output.is_file()
+    assert not api.hub.store.get_meta("backlog_last_durable_export")
+
+    args.passphrase = "disposable archive passphrase"
+    assert cli.cmd_export(args) == 0
     assert api.hub.store.get_meta("backlog_last_durable_export")
 
 

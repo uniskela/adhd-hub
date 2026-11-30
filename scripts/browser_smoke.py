@@ -55,31 +55,39 @@ def backlog_auth_regression(page, base, token):
     assert page.evaluate("window.backlogLoginRegression") is True
     sign_out()
 
-    for response in ("disabled", "forbidden", "failed", "expired", "enabled"):
-        def availability(route, response=response):
+    def availability_handler(response):
+        def handle(route):
             if response in {"enabled", "disabled"}:
                 route.fulfill(json={"backlog_available": response == "enabled"})
             elif response == "failed":
                 route.abort()
             else:
                 route.fulfill(status=401 if response == "expired" else 403, json={})
+        return handle
 
-        page.route("**/api/ai/config", availability)
-        with page.expect_request("**/api/ai/config"):
-            sign_in(token)
+    endpoint = "**/api/ai/config"
+    for response in ("disabled", "forbidden", "failed", "expired", "enabled"):
+        availability = availability_handler(response)
+        page.route(endpoint, availability)
+        if response == "failed":
+            with page.expect_event("requestfailed", predicate=lambda req: req.url.endswith("/api/ai/config")):
+                sign_in(token)
+        else:
+            with page.expect_response(endpoint) as request:
+                sign_in(token)
+            request.value.finished()
         if response == "expired":
+            expect(gate).to_be_visible()
             expect(page.locator("#login-error")).to_contain_text("Your session ended")
             assert nav.get_attribute("hidden") is not None
         else:
             expect(shell).to_be_visible()
             if response == "enabled":
-                assert page.wait_for_function(
-                    "() => !document.querySelector('[data-screen=backlog][data-backlog-enabled]').hidden"
-                )
+                expect(nav).to_be_visible()
             else:
-                assert nav.get_attribute("hidden") is not None
+                expect(nav).to_be_hidden()
             sign_out()
-        page.unroute("**/api/ai/config", availability)
+        page.unroute(endpoint, availability)
     assert page.evaluate("window.backlogLoginRegression") is True
     print("PASS: Backlog availability on interactive sign-in, re-login, errors and session expiry")
 
@@ -199,13 +207,14 @@ def main():
                     executable_path=os.environ.get("ADHD_HUB_BROWSER_EXECUTABLE"),
                     args=["--no-sandbox"],
                 )
-                page = browser.new_page(
-                    viewport={"width": 1440, "height": 1080}, reduced_motion="reduce"
-                )
                 if "--backlog-auth-only" in sys.argv:
+                    page = browser.new_page(service_workers="block", viewport={"width": 1440, "height": 1080})
                     backlog_auth_regression(page, base, token)
                     browser.close()
                     return
+                page = browser.new_page(
+                    viewport={"width": 1440, "height": 1080}, reduced_motion="reduce"
+                )
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.goto(base + "/ui")
