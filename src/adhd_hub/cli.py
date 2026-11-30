@@ -69,15 +69,28 @@ def cmd_rebuild_wiki(args: argparse.Namespace) -> int:
     return 0
 
 
+def _backup_passphrase(args: argparse.Namespace) -> str | None:
+    if not getattr(args, "prompt_passphrase", False):
+        return args.passphrase or None
+    from getpass import getpass
+
+    if not sys.stdin.isatty():
+        raise SystemExit("--prompt-passphrase requires an interactive terminal")
+    value = getpass("Backup passphrase: ")
+    if not value:
+        raise SystemExit("Backup passphrase is required")
+    return value
+
+
 def cmd_export(args: argparse.Namespace) -> int:
     settings = load_settings(Path(args.config) if args.config else None)
     from contextlib import nullcontext
 
     from adhd_hub.backup import backlog_storage_guard, export_data_dir, is_encrypted_backup
 
-    passphrase = args.passphrase or None
+    passphrase = _backup_passphrase(args)
     out = Path(args.output)
-    from adhd_hub.backlog.backup_evidence import policy_needs_export, record_export
+    from adhd_hub.backlog.backup_evidence import policy_needs_export, record_encrypted_export
     from adhd_hub.backlog.journal import stamp
 
     track = settings.db_path.is_file() and (
@@ -85,19 +98,23 @@ def cmd_export(args: argparse.Namespace) -> int:
     )
     consistent = settings.backlog_enabled or track
     with backlog_storage_guard(settings.data_dir) if consistent else nullcontext():
-        cutoff = stamp() if track else None
+        cutoff = stamp() if track and passphrase else None
         data = export_data_dir(settings.data_dir, passphrase=passphrase, consistent_database=consistent)
         if passphrase and out.suffix == ".zip":
             out = out.with_suffix(".zip.enc")
-        if cutoff:
-            with out.open("wb") as stream:
+        encrypted = is_encrypted_backup(data)
+        if cutoff and encrypted:
+            fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as stream:
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
-            record_export(settings.db_path, out, cutoff)
+                record_encrypted_export(
+                    settings.db_path, out, cutoff, os.fstat(stream.fileno())
+                )
         else:
             out.write_bytes(data)
-    kind = "encrypted" if is_encrypted_backup(data) else "zip"
+    kind = "encrypted" if encrypted else "zip"
     print(f"{out.resolve()} ({kind})")
     return 0
 
@@ -106,13 +123,14 @@ def cmd_import(args: argparse.Namespace) -> int:
     settings = load_settings(Path(args.config) if args.config else None)
     from adhd_hub.backup import backlog_storage_guard, import_data_dir
 
+    passphrase = _backup_passphrase(args)
     archive = Path(args.archive).read_bytes()
     with backlog_storage_guard(settings.data_dir, restore=True):
         result = import_data_dir(
             settings.data_dir,
             archive,
             replace=not args.merge,
-            passphrase=args.passphrase or None,
+            passphrase=passphrase,
         )
         if "hub.sqlite3" in result["restored"]:
             from adhd_hub.backlog.journal import Journal
@@ -473,10 +491,14 @@ def build_parser() -> argparse.ArgumentParser:
         default="adhd-hub-backup.zip",
         help="Output zip path",
     )
-    export_p.add_argument(
+    export_secret = export_p.add_mutually_exclusive_group()
+    export_secret.add_argument(
         "--passphrase",
         default=None,
         help="Optional passphrase to encrypt the backup (scrypt + Fernet; v1 files still import)",
+    )
+    export_secret.add_argument(
+        "--prompt-passphrase", action="store_true", help="Prompt privately for the encryption passphrase"
     )
     export_p.set_defaults(func=cmd_export)
 
@@ -487,10 +509,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Do not delete existing files before copy (default replaces)",
     )
-    import_p.add_argument(
+    import_secret = import_p.add_mutually_exclusive_group()
+    import_secret.add_argument(
         "--passphrase",
         default=None,
         help="Passphrase for an encrypted backup",
+    )
+    import_secret.add_argument(
+        "--prompt-passphrase", action="store_true", help="Prompt privately for the decryption passphrase"
     )
     import_p.set_defaults(func=cmd_import)
 

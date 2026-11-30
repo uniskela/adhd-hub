@@ -141,6 +141,9 @@ class MigrationService:
                 tid = item_id(
                     "fbm", f"{repo.provider}:{repo.host}:{repo.owner}/{repo.repo}#{repo.number}"
                 )
+                thread = self.hub.store.get_thread(tid)
+                if thread and thread.status == "dismissed" and self.journal.detached_thread(tid):
+                    tid = item_id("fbm-detached", f"{plan.plan_id}:{tid}")
             return tid, root == item, root.issue_number, None
         else:
             raise OperationError("destination_required")
@@ -257,7 +260,7 @@ class MigrationService:
     def _detach_manifest(self, plan_id, number):
         plan = self.backlog.get_plan(plan_id)
         scan = self.backlog.get_scan(plan.scan_id)
-        _, recovery_binding = self.backlog._recovery_target(scan)
+        cfg, recovery_binding = self.backlog._recovery_target(scan)
         op = self.journal.local_operation(plan_id)
         if not op or op["status"] not in {"completed", "completed_with_failures", "cancelled"}:
             raise OperationError("local_operation_unfinished")
@@ -270,8 +273,15 @@ class MigrationService:
             )
             if step is None or step["status"] != "succeeded":
                 raise OperationError("not_verified")
-            self._ensure_detachable(conn, plan_id, number)
+            checkpoint = self.remote.detach_checkpoint(conn, plan_id, number)
             preview = preview_detach(conn, plan=plan, item=item, result=step["result"])
+        entry = {"number": number, "preview": preview, "local_result": step["result"]}
+        if checkpoint is not None:
+            with self.client() as client:
+                self.remote.verify_detach_source(
+                    ForgeReader(cfg, client, lambda: False), scan, number, checkpoint
+                )
+            entry["recovery_snapshot_id"] = checkpoint.snapshot_id
         return {
             "phase": "detach",
             "plan_id": plan_id,
@@ -282,14 +292,9 @@ class MigrationService:
             "plan_token": digest(plan.model_dump(mode="json", exclude={"state"})),
             "repository": scan.repository.model_dump(mode="json"),
             "repository_id": scan.repository_id,
-            "items": [{"number": number, "preview": preview, "local_result": step["result"]}],
+            "items": [entry],
             **recovery_binding,
         }
-
-    @staticmethod
-    def _ensure_detachable(conn, plan_id, number):
-        if Journal.remote_effects(conn, plan_id, number):
-            raise OperationError("remote_recovery_required")
 
     def detach(self, plan_id, number, preview_only):
         manifest = self._detach_manifest(plan_id, number)
@@ -508,7 +513,7 @@ class MigrationService:
 
         try:
             if step == "detach":
-                self.backlog._recovery_target(scan)
+                cfg, _ = self.backlog._recovery_target(scan)
             elif step != "verify":
                 cfg = self._bind(plan, scan, local=step in {"snapshot", "persist"})
         except BacklogError as exc:
@@ -637,10 +642,20 @@ class MigrationService:
             return
 
         if step == "detach":
+            if checkpoint_id := entry.get("recovery_snapshot_id"):
+                with self.journal.owned(op_id, owner) as conn:
+                    checkpoint = load_snapshot(conn, checkpoint_id)
+                if checkpoint is None or not checkpoint.complete:
+                    raise OperationError("snapshot_not_verified")
+                self.remote.verify_detach_source(
+                    ForgeReader(cfg, client, pulse), scan, number, checkpoint
+                )
             with self.journal.owned(op_id, owner) as conn:
                 # An already approved recovery can finish after another policy edit.
                 self.journal.verify_plan(conn, op["manifest"], check_policy=False)
-                self._ensure_detachable(conn, plan.plan_id, number)
+                current = self.remote.detach_checkpoint(conn, plan.plan_id, number)
+                if (current.snapshot_id if current else None) != entry.get("recovery_snapshot_id"):
+                    raise OperationError("plan_stale")
                 result = detach_local(
                     conn,
                     plan=plan,

@@ -154,13 +154,13 @@ class Journal:
     @staticmethod
     def remote_effects(conn, plan_id, number):
         return conn.execute(
-            """SELECT 1 FROM backlog_operations o
+            """SELECT o.id, s.step, s.status, s.result FROM backlog_operations o
                JOIN backlog_operation_steps s ON s.operation_id=o.id
                WHERE o.plan_id=? AND o.phase='remote' AND s.issue_number=?
                  AND (json_extract(s.result,'$.mutated')=1
                       OR json_extract(s.result,'$.delivery') IN ('in_flight','acknowledged'))""",
             (plan_id, number),
-        ).fetchone() is not None
+        ).fetchall()
 
     def remote_predecessor(self, conn, plan_id, number, phase, *, replace=False):
         prior = self.prior_remote_item(conn, plan_id, number, phase)
@@ -278,6 +278,17 @@ class Journal:
                 (project_slug, project_slug, plan_id, plan_id, limit),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def detached_thread(self, thread_id):
+        with self.store._conn() as conn:
+            return conn.execute(
+                """SELECT 1 FROM backlog_operations o
+                   JOIN backlog_operation_steps s ON s.operation_id=o.id
+                   WHERE o.phase='detach' AND s.step='detach' AND s.status='succeeded'
+                     AND json_extract(s.result,'$.action')='dismiss'
+                     AND json_extract(s.result,'$.thread_id')=? LIMIT 1""",
+                (thread_id,),
+            ).fetchone() is not None
 
     def local_operation(self, plan_id):
         with self.store._conn() as conn:

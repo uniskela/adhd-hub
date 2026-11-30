@@ -25,6 +25,7 @@ import {
 
 const HISTORY_KEY = "adhd_hub_backlog_history";
 const MAX_HISTORY = 30;
+let availabilityRequest;
 
 const session = {
   available: null,
@@ -73,14 +74,17 @@ function readHistory() {
   }
 }
 
-async function detectAvailable() {
+async function detectAvailable(signal = availabilityRequest?.signal) {
+  let available = false;
   try {
-    const cfg = await api("/ai/config");
-    session.available = Boolean(cfg?.backlog_available);
+    const cfg = await api("/ai/config", { signal });
+    available = Boolean(cfg?.backlog_available);
   } catch (_) {
-    session.available = false;
+    // Permission and transport failures keep the controls hidden.
   }
-  return session.available;
+  if (signal?.aborted) return false;
+  session.available = available;
+  return available;
 }
 
 function projectSlug() {
@@ -703,11 +707,12 @@ function applyFiltersFromForm() {
   paintScan();
 }
 
-async function loadBacklogHealth() {
+async function loadBacklogHealth({ signal = availabilityRequest?.signal } = {}) {
   const rows = $("backlog-health-rows");
   if (!rows) return;
   try {
-    const { items } = await api("/backlog/health");
+    const { items } = await api("/backlog/health", { signal });
+    if (signal?.aborted) return;
     rows.replaceChildren(...items.map((item) => {
       const row = document.createElement("div");
       row.className = "setting";
@@ -745,7 +750,7 @@ async function loadBacklogHealth() {
     }));
     rows.hidden = !items.length;
   } catch (_) {
-    rows.hidden = true;
+    if (!signal?.aborted) rows.hidden = true;
   }
 }
 
@@ -876,11 +881,26 @@ export function backlogAvailable() {
   return session.available;
 }
 
+export function resetBacklogAvailability() {
+  availabilityRequest?.abort();
+  session.available = false;
+  document.querySelectorAll("[data-backlog-enabled]").forEach((el) => { el.hidden = true; });
+  const rows = $("backlog-health-rows");
+  if (rows) {
+    rows.replaceChildren();
+    rows.hidden = true;
+  }
+}
+
 export async function refreshBacklogAvailability() {
-  const available = await detectAvailable();
+  resetBacklogAvailability();
+  availabilityRequest = new AbortController();
+  const { signal } = availabilityRequest;
+  const available = await detectAvailable(signal);
+  if (signal.aborted) return false;
   document.querySelectorAll("[data-backlog-enabled]").forEach((el) => {
     el.hidden = !available;
   });
-  if (available) await loadBacklogHealth();
-  return available;
+  if (available) await loadBacklogHealth({ signal });
+  return available && !signal.aborted;
 }

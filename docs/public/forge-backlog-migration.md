@@ -7,7 +7,7 @@ between a forge issue's state and the status of the Hub work it describes.
 
 ## Use the Hub Backlog screen
 
-When backlog support is enabled on the Hub, open **Backlog** from the main
+Backlog support is off by default. When enabled on the Hub, open **Backlog** from the main
 navigation or **Issue sync → Open backlog**. The wizard stays read-only until you
 approve a pending action with an interactive session and the operator key.
 
@@ -110,14 +110,31 @@ The snapshot must have capacity for subsequent write verification and recovery.
    before sending a request and verifies the requested effect from the forge
    before advancing. Verification is also recorded in the Hub activity ledger.
 
-For a project in `ADHD_HUB_BACKLOG_REQUIRE_BACKUP_PROJECTS`, use
-`adhd-hub export` with the same Hub data directory after local verification.
-Keep the resulting archive at its original path until reconciliation finishes.
-The CLI exports a consistent SQLite copy and records the archive locally for
-the worker. An older, missing, changed, or replaced archive blocks writes.
-Re-export if the local receipt predates this metadata check. If a
-fresh source revision is approved, the worker persists it at precheck and
-pauses before the first write until a newer export covers that snapshot.
+For a project in `ADHD_HUB_BACKLOG_REQUIRE_BACKUP_PROJECTS` or with
+`remote.require_backup` enabled, make a fresh encrypted CLI export using the
+same Hub data directory after local verification:
+
+```sh
+adhd-hub export --prompt-passphrase --output /private/backup/fbm.zip
+```
+
+Enter a strong passphrase at the hidden prompt. The CLI appends `.enc` and
+records a local receipt for the consistent SQLite export. Use a private
+directory and keep the archive at that path until reconciliation finishes.
+Store the passphrase separately from the backup and keep a protected copy of
+each. Plain exports are still supported and can contain forge credentials in
+`forge.json`, as well as original issue content. Plain archives and older
+receipts without encryption evidence cannot satisfy the FBM gate. Re-export
+after local verification if the archive is missing, old, or changed. When a
+fresh source revision is approved, export again after the worker persists it
+at precheck.
+
+Test restoration to a separate Hub data directory using
+`adhd-hub import /private/backup/fbm.zip.enc --prompt-passphrase`. Use the
+backup passphrase at the prompt, keep remote reconciliation disabled in that
+instance, and check the restored source association and operation journal.
+After restoring a production Hub, reconcile its journal with the forge before
+approving any new writes.
 
 | Remote step or outcome | Durable transition | Operator action |
 | --- | --- | --- |
@@ -148,7 +165,10 @@ snapshots, comments already on the forge, and Hub progress are preserved.
 
 An unrelated source edit or an unresolved remote write can block automated
 recovery. Use the operation history and the source's forge history to review
-the conflict. A successful recovery projects `remote_recovered` on the plan.
+the conflict. After verified recovery, local detach becomes available for an
+otherwise eligible item. Its preview, approval and execution compare the current
+source with the recovery postcheck. An outstanding step, an external edit or
+newer local progress can block detach.
 
 To restore a database backup, first stop the Hub workers and disable remote
 reconciliation. Hub and CLI restores also refuse replacement while a backlog
@@ -161,7 +181,8 @@ resume. A backup predating a request may lack evidence for that request.
 Gitea 1.22.6 returns JSON `null` for empty timelines and can return the full
 comments collection on every page. Hub verifies that collection against the
 issue's reported count and unique comment identities. A scan marks an issue
-incomplete if its timeline needs more than three detail pages. Durable capture
+incomplete if its timeline needs more than three detail pages. A full third
+page without terminal pagination evidence also stays incomplete. Durable capture
 can read deeper, up to 2,000 comments and 2,000 retained timeline events within
 its request budget. Reads that stop at a safety limit remain protected.
 

@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -23,7 +24,9 @@ def test_pwa_manifest_and_service_worker(tmp_path: Path):
         sw = client.get("/ui/sw.js")
         assert sw.status_code == 200
         assert sw.headers.get("service-worker-allowed") == "/ui/"
-        assert "adhd-hub-shell-v59" in sw.text
+        cache = re.search(r'CACHE = "adhd-hub-shell-v(\d+)"', sw.text)
+        assert cache and int(cache[1]) >= 60
+        assert "/ui/js/auth.js" in sw.text
         assert "/ui/js/backlog-core.mjs" in sw.text
         assert "/ui/js/backlog.js" in sw.text
         assert "SKIP_WAITING" in sw.text

@@ -23,6 +23,7 @@ from adhd_hub.backlog.snapshots import (
 
 REMOTE_STEPS = ("precheck", "label", "comment", "close", "postcheck")
 REOPEN_STEPS = ("precheck", "reopen", "unlabel", "undo_comment", "postcheck")
+_REVERSALS = {"label": "unlabel", "comment": "undo_comment", "close": "reopen"}
 LABEL = MIGRATION_LABEL
 CLOSE_TEXT = (
     "Moved to the maintainer's private ADHD Progress Hub for internal tracking. "
@@ -363,7 +364,7 @@ class RemoteReconciliation:
         op = self.journal._operation(conn, prior["id"])
         writes = []
         checkpoint = None
-        for step, undo in (("label", "unlabel"), ("comment", "undo_comment"), ("close", "reopen")):
+        for step, undo in _REVERSALS.items():
             row = self.journal.step(conn, prior["id"], number, step)
             result = row["result"]
             if row["status"] != "succeeded" and result.get("delivery") in _UNRESOLVED:
@@ -382,6 +383,44 @@ class RemoteReconciliation:
             "label_id": entry["label_id"],
             "writes": [step for step in REOPEN_STEPS if step in writes],
         }
+
+    def detach_checkpoint(self, conn, plan_id, number):
+        effects = self.journal.remote_effects(conn, plan_id, number)
+        if not effects:
+            return None
+        recovered = self.journal.prior_remote_item(conn, plan_id, number, "reopen")
+        if not recovered or recovered["status"] in ACTIVE:
+            raise OperationError("remote_recovery_required")
+        op = self.journal._operation(conn, recovered["id"])
+        entry = next(row for row in op["manifest"]["items"] if row["number"] == number)
+        for effect in effects:
+            undo = _REVERSALS.get(effect["step"])
+            if (
+                effect["id"] != entry["prior_operation_id"]
+                or effect["status"] != "succeeded"
+                or json.loads(effect["result"]).get("mutated") is not True
+                or undo not in entry["writes"]
+            ):
+                raise OperationError("remote_recovery_required")
+            reversed_step = self.journal.step(conn, op["id"], number, undo)
+            if (
+                reversed_step["status"] != "succeeded"
+                or reversed_step["result"].get("mutated") is not True
+            ):
+                raise OperationError("remote_recovery_required")
+        checked = self.journal.step(conn, op["id"], number, "postcheck")
+        if checked["status"] != "succeeded":
+            raise OperationError("remote_recovery_required")
+        snapshot = self._load(conn, checked["result"]["snapshot_id"])
+        if snapshot.issue.state != "open":
+            raise OperationError("remote_recovery_required")
+        return snapshot
+
+    @staticmethod
+    def verify_detach_source(reader, scan, number, checkpoint):
+        current = capture_snapshot(reader, scan, number, None, strict=True)
+        if not same_source(checkpoint, current):
+            raise OperationError("recovery_source_changed")
 
     @staticmethod
     def _has_label(snapshot, name, label_id):

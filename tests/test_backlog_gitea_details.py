@@ -62,14 +62,15 @@ def _read(count, *, comment_pages=None, timeline_pages=None, provider="gitea"):
     return snapshot, items, scan_result.items[0]
 
 
-@pytest.mark.parametrize("count", [0, 49, 50, 51, 225])
+@pytest.mark.parametrize("count", [0, 49, 50, 51, 149, 150, 151, 225])
 def test_gitea_full_comment_collection_and_nullable_timeline(count):
     snapshot, requests, row = _read(count)
     assert snapshot.complete
     assert [comment["id"] for comment in snapshot.comments] == list(range(1, count + 1))
     assert snapshot.timeline == []
     assert ("comments", 2) not in requests
-    assert ("incomplete_read" in row.protection_flags) == (count > 150)
+    # A full third page without a next link still needs a terminal probe.
+    assert ("incomplete_read" in row.protection_flags) == (count >= 150)
 
 
 @pytest.mark.parametrize(
