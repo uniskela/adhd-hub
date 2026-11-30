@@ -65,6 +65,6 @@ assert(
   "setMsg dismisses by key when text empty"
 );
 
-assert(sw.includes("adhd-hub-shell-v57"), "PWA shell cache bumped past v40");
+assert(Number(sw.match(/CACHE = "adhd-hub-shell-v(\d+)"/)?.[1]) >= 57, "PWA shell cache bumped past v40");
 
 console.log("toast_stack_smoke: ok");
