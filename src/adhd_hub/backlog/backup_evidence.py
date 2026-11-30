@@ -15,7 +15,8 @@ _KEY = "backlog_last_durable_export"
 
 def _signature(path):
     info = path.stat()
-    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+    # A write followed by restoring the mtime still changes the inode's ctime.
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 
 def record_export(db_path, archive, cutoff):

@@ -13,9 +13,8 @@ from adhd_hub.backlog.local_apply import verify_local
 from adhd_hub.backlog.models import MAX_REMOTE_ITEMS, MIGRATION_LABEL, Disposition, ProtectionFlag
 from adhd_hub.backlog.remote_evidence import matches_write, same_source
 from adhd_hub.backlog.remote_forge import RemoteForge, RemoteWriteError
-from adhd_hub.backlog.scanner import ForgeReader, ScanReadError, _login, digest
+from adhd_hub.backlog.scanner import ForgeReader, ScanReadError, _login, _remote_id, digest
 from adhd_hub.backlog.snapshots import (
-    _remote_id,
     capture_snapshot,
     has_capacity,
     load_snapshot,

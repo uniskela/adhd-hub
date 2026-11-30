@@ -33,11 +33,11 @@ const ALARM = /\b(overdue|urgent|alarm|you failed|critical|asap)\b/i;
 
 export function escapeHtml(value) {
   return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
 }
 
 export function calmCopy(text) {
@@ -181,7 +181,7 @@ export function operationRecoveryState(operation, itemNumber = null) {
   if (failed.length) return "needs_reconciliation";
   if (operation.phase === "reopen" && succeeded) return "restored";
   if (operation.phase === "local" && succeeded) return "imported";
-  if (status === "completed") return operation.phase === "remote" ? "imported" : "imported";
+  if (status === "completed") return "imported";
   return "unknown";
 }
 

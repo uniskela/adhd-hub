@@ -85,10 +85,10 @@ backup includes the Hub SQLite database and its migration journal. When restorin
 an earlier backup, reconcile its journal with the forge before authorizing any
 remote writes from the restored Hub.
 
-Development verification uses isolated GitHub and Gitea transports and temporary
-SQLite databases. The current API is intended for authenticated operators and
-agents. Its snapshots contain original issue material, so apply the same access
-and retention controls as for the rest of your Hub backup.
+The Hub retains original issue bodies and comments in its SQLite database and
+in backups that contain that database, including after detachment or forge
+closure. Treat Hub databases and backup archives as copies of the original
+repository content and apply the same access and retention controls.
 
 ## Approve forge reconciliation separately
 
@@ -114,7 +114,8 @@ For a project in `ADHD_HUB_BACKLOG_REQUIRE_BACKUP_PROJECTS`, use
 `adhd-hub export` with the same Hub data directory after local verification.
 Keep the resulting archive at its original path until reconciliation finishes.
 The CLI exports a consistent SQLite copy and records the archive locally for
-the worker. An older, missing, or replaced archive blocks writes. If a
+the worker. An older, missing, changed, or replaced archive blocks writes.
+Re-export if the local receipt predates this metadata check. If a
 fresh source revision is approved, the worker persists it at precheck and
 pauses before the first write until a newer export covers that snapshot.
 
@@ -157,12 +158,20 @@ resume. A backup predating a request may lack evidence for that request.
 
 ## Provider limits
 
+Gitea 1.22.6 returns JSON `null` for empty timelines and can return the full
+comments collection on every page. Hub verifies that collection against the
+issue's reported count and unique comment identities. A scan marks an issue
+incomplete if its timeline needs more than three detail pages. Durable capture
+can read deeper, up to 2,000 comments and 2,000 retained timeline events within
+its request budget. Reads that stop at a safety limit remain protected.
+
 Providers can omit attribution events or ignore conditional issue writes.
 Reconciliation checks for unexpected changes before and after a request. If a
 lost response cannot be attributed to the approved forge account, including
 when attribution is missing, it records `needs_review`. Compatible events and
-permission fields vary across Gitea versions. Verification uses mock forge
-transports. The operator controls and recovery flows use REST in these stages.
+permission fields vary across Gitea versions. Detail-read compatibility was
+verified on a disposable Gitea 1.22.6 instance. Write and recovery cases use
+isolated provider fixtures. The operator controls and recovery flows use REST in these stages.
 
 ## CLI and MCP
 

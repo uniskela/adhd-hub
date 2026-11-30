@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from collections import Counter
 
-from adhd_hub.backlog.scanner import _login, digest
-from adhd_hub.backlog.snapshots import Snapshot, _event_name, _remote_id
+from adhd_hub.backlog.scanner import _login, _remote_id, digest
+from adhd_hub.backlog.snapshots import Snapshot, _event_name
 
 # Fields a forge derives from an approved mutation. All other issue fields must be stable.
 _CHANGED_FIELDS = {

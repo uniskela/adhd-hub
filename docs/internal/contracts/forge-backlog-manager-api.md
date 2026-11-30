@@ -1,7 +1,7 @@
 # Forge Backlog Manager API v1
 
 FBM-01 and FBM-02 implement the scanner and draft recommendations described in
-[architecture PR #371](https://github.com/uniskela/adhd-hub/pull/371/files).
+[draft architecture PR #371](https://github.com/uniskela/adhd-hub/pull/371/files).
 The response envelopes use `schema_version: 1`. The enabled Hub's
 `/openapi.json` describes the request and response schemas. The endpoints use
 existing Hub bearer or browser-session authentication.
@@ -51,6 +51,15 @@ Those items and items whose detail reads fail or exceed three pages receive
 usable timeline API. Rate limiting retries up to twice when
 the wait is at most five seconds. Longer waits return a retry hint and the
 scan retains completed reads.
+
+On Gitea 1.22.6 an empty or exhausted timeline is JSON `null`. This is valid
+for the Gitea timeline only and requires no next page. That version's comments
+endpoint can ignore `limit` and `page`. The reader accepts a bounded first
+collection when the reported issue comment count agrees, every comment has a
+unique identity, and there is no next link. Otherwise pagination must establish
+complete coverage. Duplicate identities, contradictory pagination and count
+mismatches leave the read incomplete. Durable capture checks issue and
+repository identity again after the detail reads.
 
 Each item contains the canonical provider, host, owner, repository and issue
 number, an identity-derived URL, labels, milestone, role, comment count,

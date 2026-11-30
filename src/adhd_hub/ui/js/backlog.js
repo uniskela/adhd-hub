@@ -1,6 +1,6 @@
 import { api } from "./api.js";
 import { confirmDialog } from "./dom.js";
-import { preferences, $, setMsg, state } from "./state.js";
+import { escapeHtml as escapeSafe, preferences, $, setMsg, state } from "./state.js";
 import { showScreen } from "./screens.js";
 import {
   approvalPayload,
@@ -218,14 +218,6 @@ function paintAiBlock(row) {
     <ul>${(suggestion.evidence || []).map((line) => `<li>${escapeSafe(line)}</li>`).join("")}</ul>
     <p class="hint">Advisory only — not a verified fact. You can accept, edit, or dismiss it in the plan.</p>
   </section>`;
-}
-
-function escapeSafe(value) {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 function paintPlan() {
@@ -581,7 +573,7 @@ export async function submitAndApprove(phase = "local") {
     status: session.operation?.status || "queued",
     when: new Date().toISOString(),
   });
-  setStep(phase === "remote" ? "progress" : "progress");
+  setStep("progress");
   setMsg("Backend accepted the approval. Showing verified operation state.");
 }
 

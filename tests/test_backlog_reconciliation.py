@@ -31,6 +31,10 @@ ACTOR = "forge-operator"
 
 @pytest.fixture
 def remote(sandbox, monkeypatch):
+    return _prepare_remote(sandbox, monkeypatch)
+
+
+def _prepare_remote(sandbox, monkeypatch):
     api, state, start = sandbox
     path, _ = _draft(api)
     applied = _wait(api, _ok(_approve(api, _submit(api, path))))
@@ -407,23 +411,36 @@ def test_restart_reconciles_durable_intent_without_replaying(
         assert _actions(state) == ["label", "comment", "close"]
 
 
-def test_recovers_when_readback_is_unavailable_after_provider_success(remote):
+@pytest.mark.parametrize(
+    ("write_step", "ack_lost"),
+    [("close", False), ("label", True), ("comment", True), ("close", True)],
+)
+def test_recovers_when_readback_is_unavailable_after_provider_success(remote, write_step, ack_lost):
     api, state, path, _ = remote
 
-    def succeed_then_fail_reads(boundary, _request):
+    def succeed_then_fail_reads(boundary, request):
         if boundary == "after":
             state.preflight = 503
+            if ack_lost:
+                raise httpx.ReadTimeout("write acknowledgement lost", request=request)
 
-    state.hooks["close"] = succeed_then_fail_reads
+    state.hooks[write_step] = succeed_then_fail_reads
     result = _wait(api, _ok(_approve_remote(api, _pending(api, path))))
-    close = _steps(result)["close"]
-    assert close["status"] == "failed_retryable"
-    assert close["last_error_code"] == "remote_readback_unavailable"
-    assert close["result"]["delivery"] == "acknowledged"
+    step = _steps(result)[write_step]
+    assert step["status"] == "failed_retryable"
+    assert step["last_error_code"] == "remote_readback_unavailable"
+    assert step["result"]["delivery"] == ("in_flight" if ack_lost else "acknowledged")
+    writes = ["label", "comment", "close"]
+    assert _actions(state) == writes[: writes.index(write_step) + 1]
+
     state.preflight = 200
+    state.hooks.clear()
     resumed = _wait(api, _ok(_retry(api, path, result["id"]), 202))
     assert resumed["status"] == "completed"
-    assert _actions(state) == ["label", "comment", "close"]
+    assert _steps(resumed)[write_step]["result"]["mutated"] is True
+    assert _actions(state) == writes
+    assert state.issue["state"] == "closed"
+    assert len(state.comments) == 2
 
 
 def test_recovery_preview_does_not_reopen_an_edited_issue(remote):
@@ -494,6 +511,7 @@ def test_stale_source_reapproval_archives_new_revision_without_changing_continui
 
 
 def test_optional_backup_gate_requires_fresh_cli_archive(remote, monkeypatch, tmp_path):
+    import os
     from argparse import Namespace
 
     from adhd_hub import cli
@@ -517,11 +535,41 @@ def test_optional_backup_gate_requires_fresh_cli_archive(remote, monkeypatch, tm
         assert conn.execute("SELECT 1 FROM thread_source_links").fetchone()
     action = _pending(api, path)
     assert action["payload"]["manifest"]["require_backup"] is True
+    original = output.stat()
+    with output.open("r+b") as stream:
+        first = stream.read(1)
+        stream.seek(0)
+        stream.write(bytes([first[0] ^ 0xFF]))
+    os.utime(output, ns=(original.st_atime_ns, original.st_mtime_ns))
+    assert _approve_remote(api, action).json()["detail"] == "backlog_backup_required"
+    assert not state.writes
+
     output.unlink()
     assert _approve_remote(api, action).json()["detail"] == "backlog_backup_required"
     assert not state.writes
+
+    output.write_bytes(b"invalid backup archive")
+    assert _approve_remote(api, action).json()["detail"] == "backlog_backup_required"
+    assert not state.writes
+
     assert cli.cmd_export(Namespace(config=None, passphrase=None, output=output)) == 0
     assert _wait(api, _ok(_approve_remote(api, action)))["status"] == "completed"
+
+
+def test_backup_before_local_verification_blocks_remote_preview(sandbox, monkeypatch, tmp_path):
+    from argparse import Namespace
+
+    from adhd_hub import cli
+
+    api, _, _ = sandbox
+    api.hub.settings.backlog_require_backup_projects = ["demo"]
+    monkeypatch.setattr(cli, "load_settings", lambda _config: api.hub.settings)
+    assert cli.cmd_export(Namespace(config=None, passphrase=None, output=tmp_path / "old.zip")) == 0
+
+    api, state, path, _ = _prepare_remote(sandbox, monkeypatch)
+    stale = api.agent.post(f"{path}/preview", json=SELECTION)
+    assert (stale.status_code, stale.json()["detail"]) == (409, "backlog_backup_required")
+    assert not state.writes
 
 
 def test_recovery_accepts_provider_milestone_counter_changes(remote):

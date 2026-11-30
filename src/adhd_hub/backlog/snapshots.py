@@ -11,22 +11,22 @@ from pydantic import ConfigDict
 from adhd_hub import __version__
 from adhd_hub.backlog.models import Contract, ProtectionFlag, ScanItem, ScanSummary
 from adhd_hub.backlog.scanner import (
+    MAX_COMMENT_ROWS,
     ForgeReader,
     ScanReadError,
     _login,
     _pr_event,
+    _remote_id,
     issue_data,
-    more_pages,
     repository_for,
     trusted_authors,
 )
-from adhd_hub.forge.config import ForgeProvider
 
 if TYPE_CHECKING:
     from sqlite3 import Connection
 
 _MAX_BODY_BYTES = 1024 * 1024
-_MAX_COMMENTS = 2000
+_MAX_COMMENTS = MAX_COMMENT_ROWS
 _MAX_TIMELINE = 2000
 _JSON = json.JSONEncoder(ensure_ascii=True, allow_nan=False, sort_keys=True, separators=(",", ":"))
 _TIMELINE_EVENTS = {
@@ -104,20 +104,6 @@ def init_snapshots(conn: Connection) -> None:
     """)
 
 
-def _remote_id(value: Any) -> str | None:
-    if type(value) is int and 0 < value < 2**63:
-        return str(value)
-    if (
-        isinstance(value, str)
-        and 0 < len(value) <= 128
-        and value.isascii()
-        and value.isprintable()
-        and value.strip() == value
-    ):
-        return value
-    return None
-
-
 def _body_within_limit(body: Any) -> bool:
     return isinstance(body, str) and len(body.encode("utf-8")) <= _MAX_BODY_BYTES
 
@@ -128,34 +114,17 @@ def _event_name(row: dict[str, Any]) -> str:
 
 
 def _read_rows(
-    reader: ForgeReader, number: int, resource: str, limit: int, *, strict: bool
+    reader: ForgeReader, number: int, resource: str, limit: int, *,
+    strict: bool, expected_comments: int | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
-    gitea = reader.cfg.provider == ForgeProvider.gitea
-    page_size = 50 if gitea else 100
-    size_param = "limit" if gitea else "per_page"
     rows: list[dict[str, Any]] = []
     complete = True
     # Timelines may contain all the comments alongside the events preserved here.
-    page_budget = (limit + (_MAX_COMMENTS if resource == "timeline" else 0) - 1) // page_size + 2
-    for page in range(1, page_budget + 1):
-        try:
-            response = reader.get(
-                f"{reader.repository_url}/issues/{number}/{resource}",
-                {size_param: page_size, "page": page},
-            )
-            payload = reader.json(response, list)
-        except ScanReadError as exc:
-            if strict or exc.code == "cancelled":
-                raise
-            return rows, False
-        except (RecursionError, ValueError):
-            return rows, False
-        if len(payload) > page_size:
-            return rows, False
-        for row in payload:
-            if not isinstance(row, dict):
-                complete = False
-                continue
+    row_budget = limit + (_MAX_COMMENTS if resource == "timeline" else 0)
+    try:
+        for row in reader.issue_details(
+            number, resource, expected_comments=expected_comments, row_budget=row_budget,
+        ):
             if (
                 resource == "timeline"
                 and _event_name(row) not in _TIMELINE_EVENTS
@@ -173,9 +142,15 @@ def _read_rows(
                 complete = False
                 continue
             rows.append(row)
-        if not more_pages(response, len(payload), page_size):
-            return rows, complete
-    return rows, False
+    except ScanReadError as exc:
+        if exc.code == "cancelled" or (
+            strict and exc.code not in {"detail_truncated", "detail_incomplete"}
+        ):
+            raise
+        complete = False
+    except (RecursionError, ValueError):
+        complete = False
+    return rows, complete
 
 
 def _fingerprint(value: Any) -> str:
@@ -217,14 +192,10 @@ def capture_snapshot(
     if not complete:
         raw = {key: value for key, value in raw.items() if key != "body"}
 
-    comment_rows, comments_complete = _read_rows(reader, number, "comments", _MAX_COMMENTS, strict=strict)
-    comments: dict[str, dict[str, Any]] = {}
-    for row in comment_rows:
-        remote_id = _remote_id(row.get("id"))
-        if remote_id is None or remote_id in comments:
-            comments_complete = False
-        else:
-            comments[remote_id] = row
+    comments, comments_complete = _read_rows(
+        reader, number, "comments", _MAX_COMMENTS, strict=strict,
+        expected_comments=issue.comment_count,
+    )
     timeline, timeline_complete = _read_rows(reader, number, "timeline", _MAX_TIMELINE, strict=strict)
     flags = set(issue.protection_flags)
     complete = (
@@ -249,7 +220,7 @@ def capture_snapshot(
             raise ScanReadError("source_changed")
 
     trusted = trusted_authors(reader.cfg, scan.policy)
-    if any(_login(row) not in trusted for row in comments.values()):
+    if any(_login(row) not in trusted for row in comments):
         flags.add(ProtectionFlag.external_participants)
     if any(_event_name(row) in {"pin", "pinned"} for row in timeline):
         flags.add(ProtectionFlag.pinned)
@@ -263,7 +234,7 @@ def capture_snapshot(
         "issue": issue.model_dump(mode="json"),
         "repository_id": repository_id,
         "raw": raw,
-        "comments": list(comments.values()),
+        "comments": comments,
         "timeline": timeline,
         "complete": complete,
         "fetched_at": datetime.now(UTC),
