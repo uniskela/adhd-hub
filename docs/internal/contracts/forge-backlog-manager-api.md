@@ -1,7 +1,7 @@
 # Forge Backlog Manager API v1
 
-FBM-01 and FBM-02 implement the scanner and draft recommendations described in
-[draft architecture PR #371](https://github.com/uniskela/adhd-hub/pull/371/files).
+The [integration architecture candidate](../superpowers/specs/2026-11-28-forge-backlog-manager-design.md)
+describes the implemented stages and remains pending independent acceptance.
 The response envelopes use `schema_version: 1`. The enabled Hub's
 `/openapi.json` describes the request and response schemas. The endpoints use
 existing Hub bearer or browser-session authentication.
@@ -134,8 +134,8 @@ An opted-in backup gate requires evidence from an encrypted CLI export newer
 than the relevant local verification. The receipt is bound to the exported
 file's filesystem identity. Plain ZIPs, old receipts without encryption
 evidence, and changed files yield `backlog_backup_required`.
-See the [proposed decision addendum](forge-backlog-manager-decision-addendum.md)
-for the open owner decisions.
+See the [maintainer decision record](forge-backlog-manager-decision-addendum.md)
+for the approved behavior and pending acceptance gates.
 
 ## CLI and MCP additions
 

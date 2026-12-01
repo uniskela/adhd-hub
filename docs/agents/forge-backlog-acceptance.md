@@ -1,7 +1,10 @@
 # Forge Backlog Manager acceptance report
 
-This report covers the integrated stack in `uniskela/adhd-hub`. The draft
-architecture is under review in [#371](https://github.com/uniskela/adhd-hub/pull/371).
+This report covers the integrated stack in `uniskela/adhd-hub`. The
+[architecture candidate](../internal/superpowers/specs/2026-11-28-forge-backlog-manager-design.md)
+incorporates [#371](https://github.com/uniskela/adhd-hub/pull/371) and the
+[maintainer decision record](../internal/contracts/forge-backlog-manager-decision-addendum.md).
+Independent architecture and real GitHub sandbox acceptance remain pending.
 The scanner and advisory engine are in [#372](https://github.com/uniskela/adhd-hub/pull/372),
 local migration in [#373](https://github.com/uniskela/adhd-hub/pull/373), remote
 reconciliation in [#374](https://github.com/uniskela/adhd-hub/pull/374), and the
@@ -27,14 +30,14 @@ Reviewed baseline: `89866d7cc6e4fe471f71fd3bc6a53d2f13f4cb91`.
 
 The unchanged corrective baseline is
 `bb46d3abfc5fea4d9a4c477aff81495e9029f532` on
-[#379](https://github.com/uniskela/adhd-hub/pull/379). Claude independently
+[#379](https://github.com/uniskela/adhd-hub/pull/379). Claude
 reproduced H1 and M1 on Gitea 1.22.6. The follow-up leaves both readers intact.
 
 | Finding | Correction and evidence |
 | --- | --- |
 | M2 · Detach after remote recovery | On the unchanged baseline, a verified reopen still produced `409 remote_recovery_required` at detach preview for GitHub and Gitea. The successor verifies the linked recovery and rechecks its final source snapshot before detach. Tests exercise partial and failed recovery, loss of acknowledgement, worker restart, competing approvals, repeated approvals and detach, later cycles, newer local notes, and external edits. |
 | UI-P1 · Interactive sign-in | Chromium showed the authenticated dashboard while Backlog remained hidden on the unchanged baseline. The focused browser regression verifies visibility without reload, sign-in denial, off, forbidden, failed and expired availability responses, and re-authentication after logout. |
-| Contract and stack | Merge-tree comparisons verify that corrected #375 is already represented in the integrated tree even though its commit is absent from the downstream ancestry. The proposed decisions are recorded in the [addendum](../internal/contracts/forge-backlog-manager-decision-addendum.md). |
+| Contract and stack | Merge-tree comparisons verify that corrected #375 is already represented in the integrated tree even though its commit is absent from the downstream ancestry. Maintainer decisions are recorded in the [decision record](../internal/contracts/forge-backlog-manager-decision-addendum.md). |
 | Backup security | The gate accepts a fresh receipt for an encrypted CLI export only. Tests reject plain ZIPs with misleading filenames and legacy metadata-only receipts, then restore the eligible encrypted archive in a temporary directory. |
 | AI robustness | Tests send paraphrased instructions and role markers through the provider fixture. An unauthorized in-batch cluster destination is rejected using the per-issue deterministic candidate set. A well-formed protected migration suggestion can be shown, but cannot advance the plan without the required local and operator checks. |
 | Long Gitea timelines | Provider fixtures verify 149, 150, 151, and 225 rows. At exactly 150 rows without an explicit terminal page, the scan remains incomplete. A deep read is proposed in the addendum. |
@@ -76,57 +79,46 @@ exceeded three detail pages. Durable snapshot capture has its own bounded page
 budget. Reads cut short by either limit stay protected and cannot serve as
 complete migration evidence.
 
-### PR dependencies and merge order
+### Consolidated integration evidence
 
-The branch correction on #375 is a fast-forward update. It preserves the
-original reviewed commits. If the maintainer selects staged landing, the implementation order is
-[#372](https://github.com/uniskela/adhd-hub/pull/372) →
-[#373](https://github.com/uniskela/adhd-hub/pull/373) →
-[#374](https://github.com/uniskela/adhd-hub/pull/374) →
-[corrected #375](https://github.com/uniskela/adhd-hub/pull/375) →
-[#376](https://github.com/uniskela/adhd-hub/pull/376) →
-[#377](https://github.com/uniskela/adhd-hub/pull/377) → [#379](https://github.com/uniskela/adhd-hub/pull/379).
-Each PR is based on its predecessor's branch. #372 and the draft architecture
-target `main`. The design review in #371 remains a separate maintainer gate.
+The maintainer chose one main-targeted integration. Keep #371 and the
+constituent #372–#377 and #379 branches open and unchanged during review.
+After eventual successful landing, link the landing SHA before proposing
+that the original PRs be closed as incorporated. #371 remains the provenance
+of the architecture draft.
 
-Require fresh review of #375 at the corrected head. Local merge-tree checks
-combined the corrected #375 with the original #376 and #377 without conflicts.
-Reviews and checks at earlier heads or bases do not cover those new combinations.
-After each predecessor lands, retarget its successor to `main`, verify the
-resulting diff (especially after squash merges), run its checks against the new
-base, and obtain renewed review before proceeding. Pause the stack if a PR
-is red or the reviewed change no longer matches the effective merge diff.
+The implementation branch derives from main
+`0ec41c808526dc506a8ccd46e7558c19ebc86d06`.
+`git merge-tree --write-tree 5464952 67bc0e9` produces the exact
+`67bc0e9` tree, `27af9a46d012b484b163b0026429c81cd810132d`.
+This verifies corrected #375's content despite the old stack ancestry.
+`git merge-tree --write-tree 0ec41c8 67bc0e9` produces the reviewed
+main-targeted implementation tree `fff1c071f436793f6bc6d27aa4b3a42c1bcef6b4`.
+The only difference from #379 is current main's `uv.lock`. The final
+integration adds an architecture and decision documentation commit only.
+The draft PR carries the exact final head and tree.
 
-The merge base of corrected #375 and #376 is the original #375 head
-`ea6515d6b12131b14fe1c611701284652b22c084`. #376 and #377 are successors of that
-head, so corrected #375 is absent from their ancestry. #376 already contains
-the cache-test changes. #379 contains the matching UI changes.
-`git merge-tree --write-tree 5464952 <successor>` produces the exact successor
-tree. `git merge-tree --write-tree <verified-main> <successor>` computes the
-main-targeted integration tree without changing any branch. The verification
-used main `0ec41c808526dc506a8ccd46e7558c19ebc86d06`; repeat against current main
-before publication or landing.
+### Pre-existing completion-calendar browser failure
 
-For landing, a single main-targeted integration PR is safer because it keeps
-the complete rollback and sign-in fixes together with the gated feature.
-After maintainer approval of that route, create a new branch from current
-`main` with the verified integration tree. Preserve the existing stack as
-review provenance, link every source PR, diff the complete tree, and obtain
-fresh integrated review and CI. The existing stacked #379 remains the review
-surface for this corrective diff while the maintainer chooses a landing route.
-If staged landing is chosen, keep FBM disabled through the final correction
-and use the ordered checks above.
+On 2026-12-01 in Australia/Sydney, the unchanged command
+`TZ=Australia/Sydney uv run --with playwright python scripts/browser_smoke.py`
+failed on both current main and the integration worktree. The assertion on
+`#completion-calendar-table tr` expected 1 row for December and got 30.
+The shared calendar renderer retains the selected November table month
+because November is still present in the live range. The smoke assertion
+expects the last grid day’s month. The assertion and renderer are unchanged
+by this integration. The focused Backlog and auth checks are tracked separately
+from the general smoke result.
 
-### Open decisions and limitations
+### Provider and upgrade boundaries
 
-D5/L2 remains an owner decision on ordinary Inbox close-on-import semantics:
-GitHub currently records `completed` there. The backlog reconciliation flow
-uses `not_planned` for its separately approved migration closure.
-
-Original issue bodies and comments are retained in Hub SQLite and backups.
-Provider attribution and concurrent edits can still require manual
-reconciliation. The backup gate checks an encrypted-export receipt, freshness and filesystem metadata.
-Run a restore check to verify recoverability before relying on a backup.
+Gitea 1.22.6 behavioral acceptance is complete within the documented limits.
+Independent architecture acceptance and real GitHub sandbox acceptance remain
+pending. Legacy Inbox D5/L2 is deferred under the approved compatibility
+decision. Original issue bodies and comments remain in Hub SQLite and
+backups. Provider attribution and concurrent edits can require manual
+reconciliation. The backup gate checks an encrypted-export receipt, freshness
+and filesystem metadata. Test a restore to verify recoverability.
 
 ## Verified flows
 
