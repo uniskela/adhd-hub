@@ -1,6 +1,7 @@
 """Exercise the dashboard against a temporary hub (requires Playwright + Chromium).
 
 Run: uv run --with playwright python scripts/browser_smoke.py
+Use --backlog-auth-only for the focused interactive sign-in regression.
 Optional: ADHD_HUB_BROWSER_EXECUTABLE=/path/to/chromium
 Screenshots: ADHD_HUB_SCREENSHOT_DIR=/tmp/adhd-hub-preview (default)
 """
@@ -25,6 +26,70 @@ from playwright.sync_api import expect, sync_playwright
 
 _CALENDAR_SUMMARY = "#completion-calendar > summary"
 _CALENDAR_BODY = ".completion-calendar-body"
+
+
+def backlog_auth_regression(page, base, token):
+    nav = page.locator('[data-screen="backlog"][data-backlog-enabled]').first
+    gate = page.locator("#login-gate")
+    shell = page.locator("#app-shell")
+
+    def sign_in(value):
+        expect(gate).to_be_visible()
+        page.locator("#login-token").fill(value)
+        page.get_by_role("button", name="Sign in", exact=True).click()
+
+    def sign_out():
+        page.get_by_role("button", name="Settings", exact=True).click()
+        page.get_by_role("tab", name="Account", exact=True).click()
+        page.locator("#btn-logout").click()
+        expect(gate).to_be_visible()
+        assert nav.get_attribute("hidden") is not None
+
+    page.goto(base + "/ui")
+    page.evaluate("window.backlogLoginRegression = true")
+    sign_in("wrong")
+    expect(page.locator("#login-error")).to_contain_text("not accepted")
+    sign_in(token)
+    expect(shell).to_be_visible()
+    expect(nav).to_be_visible()
+    assert page.evaluate("window.backlogLoginRegression") is True
+    sign_out()
+
+    def availability_handler(response):
+        def handle(route):
+            if response in {"enabled", "disabled"}:
+                route.fulfill(json={"backlog_available": response == "enabled"})
+            elif response == "failed":
+                route.abort()
+            else:
+                route.fulfill(status=401 if response == "expired" else 403, json={})
+        return handle
+
+    endpoint = "**/api/ai/config"
+    for response in ("disabled", "forbidden", "failed", "expired", "enabled"):
+        availability = availability_handler(response)
+        page.route(endpoint, availability)
+        if response == "failed":
+            with page.expect_event("requestfailed", predicate=lambda req: req.url.endswith("/api/ai/config")):
+                sign_in(token)
+        else:
+            with page.expect_response(endpoint) as request:
+                sign_in(token)
+            request.value.finished()
+        if response == "expired":
+            expect(gate).to_be_visible()
+            expect(page.locator("#login-error")).to_contain_text("Your session ended")
+            assert nav.get_attribute("hidden") is not None
+        else:
+            expect(shell).to_be_visible()
+            if response == "enabled":
+                expect(nav).to_be_visible()
+            else:
+                expect(nav).to_be_hidden()
+            sign_out()
+        page.unroute(endpoint, availability)
+    assert page.evaluate("window.backlogLoginRegression") is True
+    print("PASS: Backlog availability on interactive sign-in, re-login, errors and session expiry")
 
 
 def main():
@@ -74,6 +139,9 @@ def main():
             "ADHD_HUB_PORT": str(port),
             "ADHD_HUB_FORGE_PROVIDER": "none",
             "ADHD_HUB_OPENCLAW_WEBHOOK_URL": "",
+            # Synthetic Hub only — no live forge migration in this smoke.
+            "ADHD_HUB_BACKLOG_ENABLED": "true",
+            "ADHD_HUB_BACKLOG_OPERATOR_KEY": secrets.token_urlsafe(40),
         }
         server = subprocess.Popen(
             [sys.executable, "-m", "adhd_hub", "serve"],
@@ -96,7 +164,10 @@ def main():
                 ("learning", "Learning corner", None),
                 ("home", "Little life admin", None),
             ]:
-                seed("/projects", {"slug": slug, "title": title, "repo_url": project_repo})
+                project = {"slug": slug, "title": title, "repo_url": project_repo}
+                if slug == "my-website":
+                    project["forge_connection_profile_id"] = "browser-fixture"
+                seed("/projects", project)
             # A reminder that is already due shows as a Gentle check on Now.
             seed(
                 "/reminders",
@@ -136,6 +207,11 @@ def main():
                     executable_path=os.environ.get("ADHD_HUB_BROWSER_EXECUTABLE"),
                     args=["--no-sandbox"],
                 )
+                if "--backlog-auth-only" in sys.argv:
+                    page = browser.new_page(service_workers="block", viewport={"width": 1440, "height": 1080})
+                    backlog_auth_regression(page, base, token)
+                    browser.close()
+                    return
                 page = browser.new_page(
                     viewport={"width": 1440, "height": 1080}, reduced_motion="reduce"
                 )
@@ -563,9 +639,72 @@ def main():
                 expect(page.locator("#ai_enabled")).to_be_attached()
                 expect(page.locator("#btn-save-ai")).to_be_visible()
                 expect(page.locator("#settings-preferences #ai_enabled")).to_have_count(0)
+                expect(page.locator("#ai-backlog-setting")).to_be_visible()
                 page.screenshot(path=str(screenshots / "settings-connections.png"), full_page=True)
+                page.route(
+                    "**/api/backlog/health",
+                    lambda route: route.fulfill(json={"items": [{
+                        "project_slug": "my-website",
+                        "scan_id": "browser-fixture",
+                        "summary": "Possible overlap affects 2 issues.",
+                    }]}),
+                    times=1,
+                )
+                page.get_by_role("tab", name="Issue sync", exact=True).click()
+                expect(page.locator("#btn-backlog-open")).to_be_visible()
+                health = page.locator("#backlog-health-rows")
+                expect(health).to_contain_text("Possible overlap affects 2 issues.")
+                health.get_by_role("button", name="Not now").click()
+                expect(health).to_be_hidden()
+                page.get_by_text("Project backlog policy", exact=True).click()
+                picker = page.locator("#backlog-policy-project")
+                expect(picker.locator('option[value="my-website"]')).to_be_attached()
+                picker.select_option("my-website")
+                editor = page.locator("#backlog-policy-json")
+                expect(editor).to_be_visible()
+                policy = json.loads(editor.input_value())
+                policy["health"]["open_adhd_issue_threshold"] = 12
+                editor.fill(json.dumps(policy))
+                page.get_by_role("button", name="Save backlog policy").click()
+                expect(page.locator("#confirm-dialog")).to_be_visible()
+                page.locator("#backlog-operator-key").fill(env["ADHD_HUB_BACKLOG_OPERATOR_KEY"])
+                page.locator("#confirm-yes").click()
+                expect(page.locator("#backlog-policy-status")).to_contain_text("Policy saved")
+                assert api_call("GET", "/projects/my-website/backlog-policy")["health"][
+                    "open_adhd_issue_threshold"
+                ] == 12
+                page.locator("#btn-backlog-open").click()
+                expect(page.locator("#backlog-view")).to_be_visible()
+                expect(page.locator("#backlog-wizard-nav .backlog-wizard")).to_be_visible()
+                expect(page.locator('#backlog-wizard-nav [aria-current="step"]')).to_contain_text(
+                    "Overview"
+                )
+                expect(page.locator("#backlog-overview-body")).to_contain_text(
+                    re.compile(r"Choose a project|No scan yet|Backlog tools")
+                )
+                page.locator("#btn-backlog-scan").focus()
+                page.keyboard.press("Tab")
+                expect(page.locator("#btn-backlog-plan")).to_be_focused()
+                page.get_by_role("button", name="History", exact=True).click()
+                expect(page.locator('[data-backlog-panel="history"]')).to_be_visible()
+                expect(page.locator("#backlog-history-body")).to_contain_text(
+                    "No migrations recorded"
+                )
+                # Without a plan, approve stays quiet (no confirmation dialog).
+                page.get_by_role("button", name="Confirm import", exact=True).click()
+                expect(page.locator("#btn-backlog-approve-local")).to_be_visible()
+                page.locator("#btn-backlog-approve-local").click()
+                expect(page.locator("#confirm-dialog")).to_be_hidden()
+                toast_close = page.locator("#toast-host .toast-close")
+                if toast_close.count():
+                    toast_close.first.click()
+                page.screenshot(path=str(screenshots / "backlog-overview.png"), full_page=True)
+                page.set_viewport_size({"width": 390, "height": 844})
+                page.screenshot(path=str(screenshots / "backlog-mobile.png"), full_page=True)
+                page.set_viewport_size({"width": 1440, "height": 1080})
                 page.get_by_role("button", name="Now", exact=True).click()
                 expect(page.locator("#now-view")).to_be_visible()
+                expect(page.locator('.app-header [data-screen="backlog"]')).to_be_visible()
 
                 page.get_by_role("button", name="Settings", exact=True).click()
                 page.locator("#rewards-enabled").uncheck()
@@ -653,6 +792,11 @@ def main():
                 expect(page.locator("#work-title")).to_have_text("Project unavailable")
                 expect(page.locator("#btn-edit-project")).to_be_hidden()
                 page.unroute("**/api/projects/my-website")
+                # Error toasts stay until dismissed and sit over the mobile nav.
+                toast_close = page.locator("#toast-host .toast-close")
+                if toast_close.count():
+                    toast_close.first.click()
+                expect(page.locator("#toast-host .toast")).to_have_count(0)
                 page.get_by_role("button", name="All projects", exact=True).click()
                 page.get_by_role("button", name="Now", exact=True).click()
                 page.set_viewport_size({"width": 390, "height": 844})
@@ -796,7 +940,7 @@ def main():
                 assert not errors, errors
                 browser.close()
                 print(
-                    "PASS: password setup/login, themes/system preference, rewards, Now/My work/Progress, Markdown, pause/resume, capture, search, mobile, settings tabs/keyboard/close, ranks/badges, PNG download, private share text, logout, delayed requests, denied storage; no JS errors"
+                    "PASS: password setup/login, themes/system preference, rewards, Now/My work/Progress/Backlog, Markdown, pause/resume, capture, search, mobile, settings tabs/keyboard/close, ranks/badges, PNG download, private share text, logout, delayed requests, denied storage; no JS errors"
                 )
                 print(f"Screenshots: {screenshots}")
         finally:

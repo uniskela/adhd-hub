@@ -153,6 +153,11 @@ class HubService:
             )
         )
         self._forge_jobs = ForgeJobQueue(self._run_forge_job)
+        self.backlog = None
+        if settings.backlog_enabled:
+            from adhd_hub.backlog.service import BacklogService
+
+            self.backlog = BacklogService(self)
         self.event_bus = EventBus()
         self._rewrite_project_lock = threading.Lock()
         self._rewrite_project_in_flight: set[str] = set()
@@ -2759,6 +2764,13 @@ class HubService:
             close = payload.get("close_imported")
             close_imported = None if close is None else bool(close)
             return self.import_forge_inbox(limit=limit, close_imported=close_imported)
+        if self.backlog is not None:
+            if kind == "backlog_scan":
+                return self.backlog.run_scan(job)
+            if kind == "backlog_ai":
+                return self.backlog.run_ai(job)
+            if kind == "backlog_operation":
+                return self.backlog.migration.run(payload["operation_id"])
         raise ValueError(f"unknown forge job kind: {kind}")
 
     def enqueue_forge_job(
@@ -2772,6 +2784,9 @@ class HubService:
         return self._forge_jobs.enqueue(
             kind, project_slug=project_slug, payload=payload, label=label
         )
+
+    def cancel_backlog_job(self, job_id: str) -> bool:
+        return self._forge_jobs.cancel_backlog_job(job_id)
 
     def get_forge_job(self, job_id: str) -> dict | None:
         return self._forge_jobs.get(job_id)
@@ -2885,21 +2900,24 @@ class HubService:
         }
 
     def export_backup(self, *, passphrase: str | None = None) -> bytes:
-        from adhd_hub.backup import export_data_dir
+        from adhd_hub.backup import backlog_storage_guard, export_data_dir
 
-        return export_data_dir(self.settings.data_dir, passphrase=passphrase)
+        with backlog_storage_guard(self.settings.data_dir):
+            return export_data_dir(self.settings.data_dir, passphrase=passphrase, consistent_database=True)
 
     def import_backup(
         self, archive: bytes, *, replace: bool = True, passphrase: str | None = None
     ) -> dict:
-        from adhd_hub.backup import import_data_dir
+        from adhd_hub.backup import backlog_storage_guard, import_data_dir
 
-        result = import_data_dir(
-            self.settings.data_dir, archive, replace=replace, passphrase=passphrase
-        )
-        # Re-open store against restored sqlite
-        self.store = Store(self.settings.db_path)
-        self.wiki = Wiki(self.settings.wiki_dir, timezone=self.prefs().timezone)
+        with backlog_storage_guard(self.settings.data_dir, restore=True):
+            result = import_data_dir(
+                self.settings.data_dir, archive, replace=replace, passphrase=passphrase
+            )
+            self.store = Store(self.settings.db_path)
+            if self.backlog is not None and "hub.sqlite3" in result["restored"]:
+                self.backlog.migration.journal.interrupt_expired(restored=True)
+            self.wiki = Wiki(self.settings.wiki_dir, timezone=self.prefs().timezone)
         # Sessions are outside the backup zip — revoke so cookies cannot outlive a restore.
         try:
             from adhd_hub.sessions import BrowserSessions
@@ -3771,6 +3789,7 @@ class HubService:
                 except (TypeError, json.JSONDecodeError):
                     last_verified = None
 
+        from adhd_hub.backlog.health import digest_backlog_health
         from adhd_hub.guidance_health import guidance_digest_payload
 
         return SessionDigest(
@@ -3781,6 +3800,8 @@ class HubService:
             wiki_index_snippet=self.wiki.index_snippet(),
             guidance=guidance_digest_payload(last_verified=last_verified),
             clock_off=self.clock_off_state(),
+            backlog_health=digest_backlog_health(self.backlog, project_slug)
+            if self.backlog is not None and project else None,
         )
 
     def record_guidance_verification(

@@ -93,8 +93,12 @@ def merge_blocked_reason(
     target: Thread,
     source_project: Project | None,
     target_project: Project | None,
+    *,
+    has_source_links: bool = False,
 ) -> str | None:
-    """Shared non-destructive policy; callers also check legacy forge mappings."""
+    """Shared non-destructive policy for thread merges."""
+    if has_source_links:
+        return "forge_authoritative"
     if source.id == target.id:
         return "same_thread"
     if source.merged_into or target.merged_into:

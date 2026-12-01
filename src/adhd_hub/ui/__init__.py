@@ -36,6 +36,8 @@ UI_JS_MODULES = {
     "load.js",
     "boot.js",
     "pwa-update.js",
+    "backlog-core.mjs",
+    "backlog.js",
 }
 UI_JS_ASSETS = {module: (JS_DIR / module).resolve() for module in UI_JS_MODULES}
 

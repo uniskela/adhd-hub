@@ -1,6 +1,6 @@
 /* ADHD Progress Hub — shell cache only. Never caches /api or auth. */
 /* Bump CACHE when PRECACHE entries or SW behaviour change (avoid colliding open PRs). */
-const CACHE = "adhd-hub-shell-v57";
+const CACHE = "adhd-hub-shell-v60";
 const PRECACHE = [
   "/ui/",
   "/ui/app.css",
@@ -36,6 +36,8 @@ const PRECACHE = [
   "/ui/js/sync-health.js",
   "/ui/js/live.js",
   "/ui/js/pwa-update.js",
+  "/ui/js/backlog-core.mjs",
+  "/ui/js/backlog.js",
 ];
 
 self.addEventListener("install", (event) => {

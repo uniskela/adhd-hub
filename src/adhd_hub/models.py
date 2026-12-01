@@ -15,6 +15,7 @@ from pydantic import (
     model_validator,
 )
 
+from adhd_hub.backlog.health import BacklogHealthHint
 from adhd_hub.clock_off import ClockOffState
 from adhd_hub.work_identity import ExternalIssueState, WorkSource
 
@@ -321,6 +322,10 @@ class PendingActionKind(StrEnum):
     rename_project = "rename_project"
     sync_review = "sync_review"
     merge_threads = "merge_threads"
+    backlog_plan_apply = "backlog_plan_apply"
+    backlog_detach = "backlog_detach"
+    backlog_remote_reconcile = "backlog_remote_reconcile"
+    backlog_remote_reopen = "backlog_remote_reopen"
 
 
 class PendingActionStatus(StrEnum):
@@ -372,6 +377,12 @@ class ThreadMergeRequest(BaseModel):
 
 class PendingActionApproval(BaseModel):
     confirm_merge: StrictBool = False
+    confirm_backlog_plan: StrictBool = False
+    confirm_remote_changes: StrictBool = False
+    expected_close_count: int | None = Field(default=None, strict=True, ge=0, le=25)
+    expected_comment_count: int | None = Field(default=None, strict=True, ge=0, le=25)
+    expected_reopen_count: int = Field(default=0, strict=True, ge=0, le=25)
+    approval_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 class OverlapHit(BaseModel):
@@ -397,11 +408,14 @@ class SessionDigest(BaseModel):
     wiki_index_snippet: str | None = None
     guidance: dict[str, Any] | None = None
     clock_off: ClockOffState = Field(default_factory=ClockOffState)
+    backlog_health: BacklogHealthHint | None = None
 
     @model_serializer(mode="wrap")
     def _serialize_with_completion(self, serializer):
         """Attach deterministic ``completion`` / ``return_cue`` without a second store."""
         data = serializer(self)
+        if self.backlog_health is None:
+            data.pop("backlog_health", None)
         from adhd_hub.return_cue import thread_return_cue
         from adhd_hub.thread_state import completion_readiness
 

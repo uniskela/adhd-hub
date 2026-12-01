@@ -12,7 +12,7 @@ export async function api(path, opts = {}) {
         const body = await res.json();
         message = typeof body.detail === "string" ? body.detail : "Please check the fields and try again.";
       } catch (_) { /* The server may return a non-JSON gateway error. */ }
-      if (res.status === 401 && !path.startsWith("/auth/")) {
+      if (res.status === 401 && !opts.signal?.aborted && !path.startsWith("/auth/")) {
         showLogin("Your session ended. Sign in to continue.");
       }
       const err = new Error(message);
