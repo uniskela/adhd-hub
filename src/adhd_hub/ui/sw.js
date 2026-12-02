@@ -1,6 +1,8 @@
 /* ADHD Progress Hub — shell cache only. Never caches /api or auth. */
 /* Bump CACHE when PRECACHE entries or SW behaviour change (avoid colliding open PRs). */
-const CACHE = "adhd-hub-shell-v61";
+/* v62: network-first covers .mjs so upgrades cannot mix new .js with stale modules under
+ * an older controlling worker; backlog-core ships as .js for the same reason under v60. */
+const CACHE = "adhd-hub-shell-v62";
 const PRECACHE = [
   "/ui/",
   "/ui/app.css",
@@ -36,7 +38,7 @@ const PRECACHE = [
   "/ui/js/sync-health.js",
   "/ui/js/live.js",
   "/ui/js/pwa-update.js",
-  "/ui/js/backlog-core.mjs",
+  "/ui/js/backlog-core.js",
   "/ui/js/backlog.js",
 ];
 

@@ -20,12 +20,14 @@ from urllib.request import urlopen
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = Path(os.environ.get("ADHD_HUB_SCREENSHOT_DIR", "/tmp/fbm-mobile-ui-out/approval-safety"))
-OUT.mkdir(parents=True, exist_ok=True)
 
 
 def main() -> int:
-    with tempfile.TemporaryDirectory(prefix="fbm-approval-") as data, socket.socket() as sock:
+    with tempfile.TemporaryDirectory(prefix="fbm-approval-out-") as out_dir, tempfile.TemporaryDirectory(
+        prefix="fbm-approval-"
+    ) as data, socket.socket() as sock:
+        out = Path(os.environ.get("ADHD_HUB_SCREENSHOT_DIR", out_dir))
+        out.mkdir(parents=True, exist_ok=True)
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
         sock.close()
@@ -122,6 +124,8 @@ def main() -> int:
                 def get_manifest(phase):
                     return {
                         "phase": phase,
+                        "plan_id": "demo-plan",
+                        "project_slug": "fixture-project",
                         "version": record["revision"],
                         "expected_close_count": 1 if phase == "remote" else 0,
                         "expected_comment_count": 1 if phase == "remote" else 0,
@@ -389,7 +393,7 @@ def main() -> int:
                 print("DESKTOP_APPROVE_WIDTH", json.dumps(metrics), flush=True)
                 assert metrics["width"] > 120, metrics
                 assert metrics["width"] < metrics["panel_width"] * 0.7, metrics
-                page.screenshot(path=str(OUT / "desktop-confirm-1280.png"))
+                page.screenshot(path=str(out / "desktop-confirm-1280.png"))
                 page.set_viewport_size({"width": 390, "height": 820})
                 expect(page.locator("#btn-backlog-approve-local")).to_be_visible()
                 mobile = page.evaluate(
@@ -404,7 +408,7 @@ def main() -> int:
                 )
                 print("MOBILE_APPROVE_WIDTH", json.dumps(mobile), flush=True)
                 assert mobile["width"] >= mobile["panel_width"] * 0.8, mobile
-                page.screenshot(path=str(OUT / "mobile-confirm-390.png"))
+                page.screenshot(path=str(out / "mobile-confirm-390.png"))
 
                 browser.close()
         finally:

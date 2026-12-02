@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Prove warm-cache .mjs divergence and the v61 network-first correction.
+"""Prove warm-cache module divergence and the network-first correction.
 
-Failure mode: new shell + stale backlog-core.mjs (cache-first module behaviour).
-Success mode: poisoned Cache API entry ignored by successor network-first .mjs SW.
+Failure mode: new shell + stale backlog-core (cache-first / mismatched module).
+Success mode: poisoned Cache API entry ignored by successor network-first SW.
+Also covers backlog-core shipping as .js so a controlling v60 worker network-firsts it.
 
 Run: uv run --with playwright python scripts/backlog_warm_cache_smoke.py
 """
@@ -23,9 +24,8 @@ from urllib.request import urlopen
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = Path(os.environ.get("ADHD_HUB_SCREENSHOT_DIR", "/tmp/fbm-mobile-ui-out/warm-cache"))
-OUT.mkdir(parents=True, exist_ok=True)
 BASELINE = "5351344"
+SHELL_CACHE = "adhd-hub-shell-v62"
 
 
 def _git_show(path: str) -> str:
@@ -96,21 +96,29 @@ def main() -> int:
     ).read_text(encoding="utf-8")
     assert 'endsWith(".mjs")' not in baseline_sw
     assert 'endsWith(".mjs")' in successor_sw
-    assert "adhd-hub-shell-v61" in successor_sw
+    assert SHELL_CACHE in successor_sw
+    assert 'from "./backlog-core.js"' in (ROOT / "src/adhd_hub/ui/js/backlog.js").read_text(
+        encoding="utf-8"
+    )
     print(
         "CONTRACT",
         json.dumps(
             {
                 "baseline_cache": "adhd-hub-shell-v60",
                 "baseline_mjs_network_first": False,
-                "successor_cache": "adhd-hub-shell-v61",
+                "successor_cache": SHELL_CACHE,
                 "successor_mjs_network_first": True,
+                "backlog_core_js_network_first_under_v60": True,
             }
         ),
         flush=True,
     )
 
-    with tempfile.TemporaryDirectory(prefix="fbm-warm-cache-") as data, socket.socket() as sock:
+    with tempfile.TemporaryDirectory(prefix="fbm-warm-cache-out-") as out_dir, tempfile.TemporaryDirectory(
+        prefix="fbm-warm-cache-"
+    ) as data, socket.socket() as sock:
+        out = Path(os.environ.get("ADHD_HUB_SCREENSHOT_DIR", out_dir))
+        out.mkdir(parents=True, exist_ok=True)
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
         sock.close()
@@ -138,7 +146,7 @@ def main() -> int:
 
                 def fulfill_warm(route):
                     url = route.request.url
-                    if "backlog-core.mjs" in url:
+                    if "backlog-core." in url:
                         body = old_core
                     elif url.rstrip("/").endswith("backlog.js") or "/backlog.js?" in url:
                         body = warm_backlog_js
@@ -151,24 +159,24 @@ def main() -> int:
                         headers={"Cache-Control": "no-cache"},
                     )
 
-                fail_ctx.route("**/ui/js/backlog-core.mjs*", fulfill_warm)
+                fail_ctx.route("**/ui/js/backlog-core.*", fulfill_warm)
                 fail_ctx.route("**/ui/js/backlog.js*", fulfill_warm)
                 page = fail_ctx.new_page()
                 _login(page, base, secret)
                 fail = _open_backlog(page)
-                page.screenshot(path=str(OUT / "warm-cache-failure-390.png"))
+                page.screenshot(path=str(out / "warm-cache-failure-390.png"))
                 print("WARM_CACHE_FAIL", json.dumps(fail), flush=True)
                 fail_ctx.close()
 
-                # Success: real successor SW; poison Cache API; network-first .mjs still upgrades.
+                # Success: real successor SW; poison Cache API; network-first still upgrades.
                 ok_ctx = browser.new_context()
                 page2 = ok_ctx.new_page()
                 _login(page2, base, secret)
                 page2.wait_for_function("!!navigator.serviceWorker.controller")
                 poison = page2.evaluate(
-                    """async text => {
-                      const cache = await caches.open('adhd-hub-shell-v61');
-                      const url = new URL('/ui/js/backlog-core.mjs', location.origin).href;
+                    """async ([text, cacheName]) => {
+                      const cache = await caches.open(cacheName);
+                      const url = new URL('/ui/js/backlog-core.js', location.origin).href;
                       await cache.put(url, new Response(text, {
                         headers: { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-cache' }
                       }));
@@ -176,7 +184,7 @@ def main() -> int:
                       const body = hit ? await hit.text() : '';
                       return { cached: !!hit, has_compact_marker: body.includes('backlog-stepper-compact') };
                     }""",
-                    old_core,
+                    [old_core, SHELL_CACHE],
                 )
                 print("POISON_OK_SETUP", json.dumps(poison), flush=True)
                 assert poison["cached"] and not poison["has_compact_marker"]
@@ -187,7 +195,7 @@ def main() -> int:
                     page2.get_by_role("button", name="Sign in", exact=True).click()
                 expect(page2.locator("#app-shell")).to_be_visible()
                 ok = _open_backlog(page2)
-                page2.screenshot(path=str(OUT / "warm-cache-success-390.png"))
+                page2.screenshot(path=str(out / "warm-cache-success-390.png"))
                 print("WARM_CACHE_OK", json.dumps(ok), flush=True)
 
                 page3 = ok_ctx.new_page()

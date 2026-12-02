@@ -29,7 +29,7 @@ import {
   renderProtectedSection,
   renderSourcesPanel,
   renderWizardNav,
-} from "../../src/adhd_hub/ui/js/backlog-core.mjs";
+} from "../../src/adhd_hub/ui/js/backlog-core.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const css = readFileSync(join(root, "src/adhd_hub/ui/app.css"), "utf8");
@@ -348,9 +348,9 @@ assert(backlogJs.includes("approvalInFlight"), "duplicate approval guard");
 assert(backlogJs.includes("mobile-nav--with-backlog"), "mobile nav adapts when backlog enabled");
 assert(css.includes("flex: 0 1 auto"), "desktop confirm sizing restored");
 assert(!backlogJs.includes("confirm_backlog_plan: true,\n    approval_hash: session"), "no homemade hash");
-assert(sw.includes("/ui/js/backlog-core.mjs"), "sw precaches core");
+assert(sw.includes("/ui/js/backlog-core.js"), "sw precaches core");
 assert(sw.includes("/ui/js/backlog.js"), "sw precaches controller");
-assert(initPy.includes('"backlog-core.mjs"'), "UI allowlist includes core");
+assert(initPy.includes('"backlog-core.js"'), "UI allowlist includes core");
 assert(initPy.includes('"backlog.js"'), "UI allowlist includes controller");
 assert(css.includes(".backlog-panel"), "backlog styles present");
 assert(css.includes("padding: 1rem 1.1rem 1.15rem"), "panel padding present");
