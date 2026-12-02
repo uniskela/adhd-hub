@@ -2407,6 +2407,14 @@ dialog::backdrop { background: rgb(31 35 40 / .45); }
   background: color-mix(in srgb, var(--danger, #b42318) 10%, var(--surface));
   color: var(--ink);
 }
+.backlog-ai-status.is-pending {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
+  background: var(--accent-soft);
+}
+.backlog-ai-status.is-success {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: color-mix(in srgb, var(--accent-soft) 70%, var(--surface));
+}
 .backlog-toolbar-more {
   flex: 1 1 100%;
   min-width: 0;
@@ -2604,7 +2612,9 @@ dialog::backdrop { background: rgb(31 35 40 / .45); }
   gap: .5rem;
 }
 .backlog-step-actions > button {
-  flex: 1 1 12rem;
+  flex: 0 1 auto;
+  width: auto;
+  max-width: 100%;
 }
 .backlog-recovery-actions > button {
   min-height: 44px;
@@ -2627,6 +2637,7 @@ dialog::backdrop { background: rgb(31 35 40 / .45); }
   .backlog-toolbar-more-body > button,
   .backlog-step-actions > button {
     width: 100%;
+    flex: 1 1 12rem;
   }
   .backlog-filters {
     grid-template-columns: minmax(0, 1fr);
