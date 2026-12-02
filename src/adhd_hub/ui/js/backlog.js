@@ -13,6 +13,7 @@ import {
   overviewCounts,
   parseDestinationValue,
   previewFromConfirmation,
+  previewIdentityMatches,
   renderClusterGroups,
   renderComparison,
   renderEmptyState,
@@ -24,14 +25,16 @@ import {
   renderProtectedSection,
   renderSourcesPanel,
   renderWizardNav,
+  submittedActionMatchesSnapshot,
   WIZARD_STEPS,
-} from "./backlog-core.mjs";
+} from "./backlog-core.js";
 
 const HISTORY_KEY = "adhd_hub_backlog_history";
 const MAX_HISTORY = 30;
 let availabilityRequest;
 let approvalInFlight = false;
 let previewGeneration = 0;
+let mutationGeneration = 0;
 
 const session = {
   available: null,
@@ -73,21 +76,48 @@ function clearConfirmation() {
   session.preview = null;
 }
 
+function bumpMutationGeneration() {
+  mutationGeneration += 1;
+}
+
+function invalidateConfirmationUi() {
+  clearConfirmation();
+  paintConfirm();
+  paintClosure();
+  syncActionAvailability();
+}
+
 function activeConfirmation(phase = session.phase) {
   const snap = session.confirmation;
   if (!confirmationMatchesContext(snap, confirmationContext(phase))) return null;
   return snap;
 }
 
-function bindConfirmation(preview, phase) {
+function bindConfirmation(preview, phase, identity) {
+  if (!previewIdentityMatches(preview, identity)) return null;
   const snap = createConfirmationSnapshot({
-    ...confirmationContext(phase),
+    projectSlug: identity.projectSlug,
+    planId: identity.planId,
+    planVersion: identity.planVersion,
+    phase: identity.phase,
     preview,
   });
   session.confirmation = snap;
   session.preview = snap ? previewFromConfirmation(snap) : null;
   session.phase = phase;
   return snap;
+}
+
+async function abandonUnapprovedAction(actionId) {
+  if (!actionId) return;
+  try {
+    await api(`/pending-actions/${encodeURIComponent(actionId)}/reject`, {
+      method: "POST",
+      body: "{}",
+    });
+  } catch (_) {
+    /* Best-effort: reject may already be resolved or unavailable. */
+  }
 }
 
 function root() {
@@ -448,19 +478,32 @@ function wirePlanEditor(host) {
 
 async function patchItem(issueNumber, edit) {
   if (!session.plan) return;
-  session.plan = await api(`/backlog/plans/${encodeURIComponent(session.plan.plan_id)}`, {
+  const requestProject = projectSlug();
+  const requestPlanId = session.plan.plan_id;
+  const requestVersion = session.plan.version;
+  const generation = ++mutationGeneration;
+  invalidateConfirmationUi();
+  const updated = await api(`/backlog/plans/${encodeURIComponent(requestPlanId)}`, {
     method: "PATCH",
     body: JSON.stringify({
-      expected_version: session.plan.version,
+      expected_version: requestVersion,
       items: [{ issue_number: issueNumber, ...edit }],
     }),
   });
-  clearConfirmation();
+  if (generation !== mutationGeneration) return;
+  if (
+    projectSlug() !== requestProject ||
+    session.plan?.plan_id !== requestPlanId ||
+    (session.plan && session.plan.plan_id !== updated?.plan_id)
+  ) {
+    return;
+  }
+  if (updated?.project_slug && updated.project_slug !== requestProject) return;
+  if (updated?.plan_id && updated.plan_id !== requestPlanId) return;
+  session.plan = updated;
+  invalidateConfirmationUi();
   paintPlan();
   paintOverview();
-  paintConfirm();
-  paintClosure();
-  syncActionAvailability();
   setMsg("Plan updated.");
 }
 
@@ -570,6 +613,7 @@ export async function openBacklog({ projectSlug: slug, scanId } = {}) {
   const nextSlug = slug || state.projectFilter || null;
   if (session.projectSlug && nextSlug && session.projectSlug !== nextSlug) {
     clearTimeout(session.pollTimer);
+    bumpMutationGeneration();
     clearConfirmation();
     Object.assign(session, {
       scanId: null,
@@ -693,10 +737,18 @@ export async function previewPhase(phase = "local") {
     setMsg("Create a plan first.");
     return;
   }
-  const generation = ++previewGeneration;
   const requestProject = projectSlug();
   const requestPlanId = session.plan.plan_id;
   const requestVersion = session.plan.version;
+  const identity = {
+    projectSlug: requestProject,
+    planId: requestPlanId,
+    planVersion: requestVersion,
+    phase,
+  };
+  // Invalidate immediately when a replacement preview starts (not only when it finishes).
+  invalidateConfirmationUi();
+  const generation = previewGeneration;
   const body = { phase };
   if (phase === "remote") {
     const eligible = (session.plan.items || [])
@@ -718,8 +770,8 @@ export async function previewPhase(phase = "local") {
     ) {
       return;
     }
-    if (!bindConfirmation(preview, phase)) {
-      clearConfirmation();
+    if (!bindConfirmation(preview, phase, identity)) {
+      invalidateConfirmationUi();
       setMsg("Preview was incomplete. Try again.", { error: true });
       return;
     }
@@ -728,11 +780,8 @@ export async function previewPhase(phase = "local") {
   } catch (err) {
     if (generation !== previewGeneration) return;
     // A failed preview must never leave a previous confirmation eligible.
-    clearConfirmation();
     session.phase = phase;
-    paintConfirm();
-    paintClosure();
-    syncActionAvailability();
+    invalidateConfirmationUi();
     if (err.status === 401) {
       setMsg(err.message || "Your session ended. Sign in to continue.", { error: true });
       return;
@@ -752,6 +801,7 @@ export async function submitAndApprove(phase = "local") {
   }
   approvalInFlight = true;
   syncActionAvailability();
+  let submittedActionId = null;
   try {
     const key = await askOperatorKey(
       phase === "remote" ? "Approve forge changes?" : "Approve local import?",
@@ -773,25 +823,38 @@ export async function submitAndApprove(phase = "local") {
       body: JSON.stringify(body),
     });
     if (!activeConfirmation(phase) || activeConfirmation(phase) !== snap) {
+      submittedActionId = submitted?.action?.id || null;
+      await abandonUnapprovedAction(submittedActionId);
       setMsg("Confirmation expired during submit. Preview again.", { error: true });
       return;
     }
-    const action = submitted.action;
-    // Backend remains authoritative for the approved hash/counts.
+    const action = submitted?.action;
+    submittedActionId = action?.id || null;
+    if (!submittedActionMatchesSnapshot(action, snap)) {
+      await abandonUnapprovedAction(submittedActionId);
+      invalidateConfirmationUi();
+      setMsg("The plan changed since this confirmation. Preview again and confirm the new details.", {
+        error: true,
+      });
+      return;
+    }
+    // Approve only the reviewed snapshot values — never replacement submit values.
     const approveBody =
       phase === "remote"
         ? {
             confirm_remote_changes: true,
-            approval_hash: action.payload.approval_hash,
-            expected_close_count: action.payload.manifest.expected_close_count,
-            expected_comment_count: action.payload.manifest.expected_comment_count,
-            expected_reopen_count: action.payload.manifest.expected_reopen_count,
+            approval_hash: snap.approvalHash,
+            expected_close_count: snap.expectedCloseCount,
+            expected_comment_count: snap.expectedCommentCount,
+            expected_reopen_count: snap.expectedReopenCount,
           }
         : {
             confirm_backlog_plan: true,
-            approval_hash: action.payload.approval_hash,
+            approval_hash: snap.approvalHash,
           };
     if (!approveBody.approval_hash) {
+      await abandonUnapprovedAction(submittedActionId);
+      invalidateConfirmationUi();
       setMsg("Missing approval hash.", { error: true });
       return;
     }
@@ -817,8 +880,7 @@ export async function submitAndApprove(phase = "local") {
     setMsg("Backend accepted the approval. Showing verified operation state.");
   } catch (err) {
     if (err.status === 401) {
-      clearConfirmation();
-      syncActionAvailability();
+      invalidateConfirmationUi();
     }
     setMsg(err.message || "Approval failed.", { error: true });
   } finally {

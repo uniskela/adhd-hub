@@ -25,9 +25,9 @@ def test_pwa_manifest_and_service_worker(tmp_path: Path):
         assert sw.status_code == 200
         assert sw.headers.get("service-worker-allowed") == "/ui/"
         cache = re.search(r'CACHE = "adhd-hub-shell-v(\d+)"', sw.text)
-        assert cache and int(cache[1]) >= 61
+        assert cache and int(cache[1]) >= 62
         assert "/ui/js/auth.js" in sw.text
-        assert "/ui/js/backlog-core.mjs" in sw.text
+        assert "/ui/js/backlog-core.js" in sw.text
         assert "/ui/js/backlog.js" in sw.text
         assert "SKIP_WAITING" in sw.text
         assert "self.skipWaiting()" in sw.text
@@ -123,7 +123,7 @@ def test_pwa_manifest_and_service_worker(tmp_path: Path):
             "help.js",
             "load.js",
             "boot.js",
-            "backlog-core.mjs",
+            "backlog-core.js",
             "backlog.js",
             "pwa-update.js",
         ):

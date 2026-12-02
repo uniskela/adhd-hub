@@ -625,6 +625,53 @@ export function confirmationMatchesContext(snapshot, ctx = {}) {
   );
 }
 
+/**
+ * Preview/submit payloads must carry the API contract identity fields.
+ * Missing or mismatched identity fails closed — never filled from client state.
+ */
+export function previewIdentityMatches(preview, ctx = {}) {
+  if (!preview || typeof preview !== "object") return false;
+  if (!preview.approval_hash) return false;
+  if (preview.phase !== ctx.phase) return false;
+  if (preview.plan_id !== ctx.planId) return false;
+  if (preview.project_slug !== ctx.projectSlug) return false;
+  if (preview.version !== ctx.planVersion) return false;
+  return true;
+}
+
+function sortedIssueNumbers(items) {
+  return (items || [])
+    .map((row) => row.number)
+    .filter((n) => n != null)
+    .map(Number)
+    .sort((a, b) => a - b);
+}
+
+/**
+ * Submitted pending-action payload must match the operator-reviewed snapshot.
+ */
+export function submittedActionMatchesSnapshot(action, snapshot) {
+  if (!snapshot || !action?.payload) return false;
+  const payload = action.payload;
+  const manifest = payload.manifest;
+  if (!manifest || typeof manifest !== "object") return false;
+  if (payload.approval_hash !== snapshot.approvalHash) return false;
+  if (manifest.plan_id !== snapshot.planId) return false;
+  if (manifest.project_slug !== snapshot.projectSlug) return false;
+  if (manifest.version !== snapshot.planVersion) return false;
+  if (manifest.phase !== snapshot.phase) return false;
+  if ((manifest.expected_close_count ?? 0) !== snapshot.expectedCloseCount) return false;
+  if ((manifest.expected_comment_count ?? 0) !== snapshot.expectedCommentCount) return false;
+  if ((manifest.expected_reopen_count ?? 0) !== snapshot.expectedReopenCount) return false;
+  const left = sortedIssueNumbers(manifest.items);
+  const right = sortedIssueNumbers(snapshot.items);
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+
 export function previewFromConfirmation(snapshot) {
   if (!snapshot) return null;
   return {

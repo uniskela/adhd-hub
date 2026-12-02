@@ -10,7 +10,7 @@ UI = ROOT / "src" / "adhd_hub" / "ui"
 def test_sw_waits_for_skip_waiting_message() -> None:
     sw = (UI / "sw.js").read_text(encoding="utf-8")
     cache = re.search(r'CACHE = "adhd-hub-shell-v(\d+)"', sw)
-    assert cache and int(cache[1]) >= 61
+    assert cache and int(cache[1]) >= 62
     assert 'event.data.type === "SKIP_WAITING"' in sw
     assert "self.skipWaiting()" in sw
     assert "self.clients.claim()" in sw
