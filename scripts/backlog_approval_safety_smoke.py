@@ -23,6 +23,7 @@ from playwright.sync_api import expect, sync_playwright
 from adhd_hub.backlog.scanner import digest
 
 ROOT = Path(__file__).resolve().parents[1]
+CONFIRM_HASH = "#backlog-confirm-body code"
 
 
 def approval_fixture(phase, plan_id, project_slug, version, numbers, provider="github"):
@@ -263,7 +264,7 @@ def main() -> int:
                 page.locator("#btn-backlog-plan").click()
                 expect(page.locator('[data-backlog-panel="plan"]')).to_be_visible()
                 page.locator("#btn-backlog-preview-local").click()
-                expect(page.locator("#backlog-confirm-body code")).to_have_text(digest(get_manifest("local")))
+                expect(page.locator(CONFIRM_HASH)).to_have_text(digest(get_manifest("local")))
                 expect(page.locator("#btn-backlog-approve-local")).to_be_enabled()
 
                 # Focus after next step
@@ -303,7 +304,7 @@ def main() -> int:
                     json.dumps(
                         {
                             "approve_enabled": page.locator("#btn-backlog-approve-local").is_enabled(),
-                            "hash_visible": page.locator("#backlog-confirm-body code").count() > 0,
+                            "hash_visible": page.locator(CONFIRM_HASH).count() > 0,
                         }
                     ),
                     flush=True,
@@ -320,7 +321,7 @@ def main() -> int:
                 choose("confirm")
                 stale = {
                     "label": page.locator("#backlog-project-label").inner_text(),
-                    "old_hash_visible": page.locator("#backlog-confirm-body code").count() > 0,
+                    "old_hash_visible": page.locator(CONFIRM_HASH).count() > 0,
                     "approve_enabled": page.locator("#btn-backlog-approve-local").is_enabled(),
                 }
                 print("STALE_PROJECT", json.dumps(stale), flush=True)

@@ -553,7 +553,7 @@ export function renderSourcesPanel(sources) {
 // The v1 preview flattens the same manifest the journal stores in payload.manifest.
 const SHA256 = /^[a-f0-9]{64}$/;
 const id = (value) => typeof value === "string" && value.length > 0 && value.length <= 64 &&
-  !/[\s/\\%\u0000-\u001f]/.test(value) && value !== "." && value !== "..";
+  !/[\s/\\%]/.test(value) && !/[\u0000-\u001f\u007f]/.test(value) && value !== "." && value !== "..";
 const text = (value) => typeof value === "string";
 const nonblank = (value) => text(value) && value.trim().length > 0;
 const bool = (value) => typeof value === "boolean";
@@ -566,7 +566,7 @@ const count = (value) => uint(value) && value <= 25;
 const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const nullable = (check) => (value) => value === null || check(value);
 const list = (check, max = Infinity) => (value) =>
-  Array.isArray(value) && value.length <= max && value.every(check);
+  Array.isArray(value) && value.length <= max && value.every((item) => check(item));
 const shortText = (max, min = 0) => (value) =>
   text(value) && Array.from(value).length >= min && Array.from(value).length <= max;
 
@@ -581,7 +581,7 @@ const forgeSegment = (value) => nonblank(value) && !/[^a-z0-9_.-]/.test(value) &
   value !== "." && value !== "..";
 function forgeHost(value) {
   if (!text(value)) return false;
-  const named = /^[a-z0-9_](?:[a-z0-9._-]*[a-z0-9_])?(?::([1-9][0-9]{0,4}))?$/.exec(value);
+  const named = /^[a-z0-9_](?:[a-z0-9._-]*[a-z0-9_])?(?::([1-9]\d{0,4}))?$/.exec(value);
   if (named) return named[0] === value && (!named[1] || Number(named[1]) <= 65535);
   if (!/^[0-9a-f:.]+$/.test(value) || value.split(":").length < 3) return false;
   try {
@@ -609,12 +609,12 @@ const baseManifest = {
   repository,
   repository_id: forgeId,
 };
-const protectionFlags = [
+const protectionFlags = new Set([
   "external_author", "external_participants", "linked_pull_request", "pinned", "milestone",
   "assigned_other", "security", "public_bug", "feature_request", "release", "canonical_tracker",
   "recently_active", "locked", "protected_label", "protected_issue", "source_conflict", "incomplete_read",
-];
-const flags = list((value) => protectionFlags.includes(value));
+]);
+const flags = list((value) => protectionFlags.has(value));
 const localItem = {
   number: positiveInt,
   identity: (value) => matchesShape(value, issueIdentityFields),
@@ -714,12 +714,12 @@ function validManifest(manifest) {
 function canonicalManifest(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalManifest).join(",")}]`;
   if (record(value)) {
-    const pairs = Object.keys(value).sort().map((key) =>
+    const pairs = Object.keys(value).sort((a, b) => Number(a > b) - Number(a < b)).map((key) =>
       `${canonicalManifest(key)}:${canonicalManifest(value[key])}`);
     return `{${pairs.join(",")}}`;
   }
   return JSON.stringify(value).replace(/[\u007f-\uffff]/g, (char) =>
-    `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+    String.raw`\u${char.codePointAt(0).toString(16).padStart(4, "0")}`);
 }
 
 // FIPS 180-4 SHA-256 for the ASCII manifest. The Hub also serves private HTTP clients

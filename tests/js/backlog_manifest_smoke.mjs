@@ -13,13 +13,13 @@ const fixtures = JSON.parse(readFileSync(new URL(
 function ordered(value) {
   if (Array.isArray(value)) return value.map(ordered);
   if (value && typeof value === "object") {
-    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, ordered(value[key])]));
+    return Object.fromEntries(Object.keys(value).sort((a, b) => Number(a > b) - Number(a < b)).map((key) => [key, ordered(value[key])]));
   }
   return value;
 }
 
 const packed = (value) => JSON.stringify(ordered(value)).replace(
-  /[\u007f-\uffff]/g, (char) => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"),
+  /[\u007f-\uffff]/g, (char) => String.raw`\u${char.codePointAt(0).toString(16).padStart(4, "0")}`,
 );
 function signed(data) {
   const { schema_version, approval_hash, ...manifest } = data;
@@ -59,8 +59,9 @@ function changes(value, path = []) {
   if (value && typeof value === "object") {
     return Object.entries(value).flatMap(([key, item]) => changes(item, [...path, key]));
   }
-  const replacement = typeof value === "boolean" ? !value
-    : typeof value === "number" ? value + 1 : value === null ? "changed" : value + "-changed";
+  let replacement = value === null ? "changed" : value + "-changed";
+  if (typeof value === "boolean") replacement = !value;
+  if (typeof value === "number") replacement = value + 1;
   return [[path, replacement]];
 }
 
@@ -112,7 +113,7 @@ for (const [provider, phases] of Object.entries(fixtures)) {
     for (const [path, value] of [...invalid, ...shapeCases, [["items"], [...preview.items, ...preview.items]]]) {
       const malformed = replace(preview, path, value);
       const candidate = path[0] === "approval_hash" ? malformed : signed(malformed);
-      assert(!createConfirmationSnapshot({ ...ctx, preview: candidate }), `malformed ${provider}:${phase}:${path}=${String(value)}`);
+      assert(!createConfirmationSnapshot({ ...ctx, preview: candidate }), `malformed ${provider}:${phase}:${path.join(".")}=${JSON.stringify(value)}`);
       assert(!submittedActionMatchesSnapshot(action(candidate), snap));
       assertions += 2;
     }
