@@ -5,15 +5,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  aiJobFeedback,
-  confirmationMatchesContext,
-  createConfirmationSnapshot,
-  isTerminalJobStatus,
-  previewFromConfirmation,
-  previewIdentityMatches,
-  submittedActionMatchesSnapshot,
-} from "../../src/adhd_hub/ui/js/backlog-core.js";
+import { aiJobFeedback, isTerminalJobStatus } from "../../src/adhd_hub/ui/js/backlog-core.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const sw = readFileSync(join(root, "src/adhd_hub/ui/sw.js"), "utf8");
@@ -23,147 +15,6 @@ const css = readFileSync(join(root, "src/adhd_hub/ui/app.css"), "utf8");
 function assert(cond, msg) {
   if (!cond) throw new Error(msg);
 }
-
-const preview = {
-  approval_hash: "hash-local-1",
-  phase: "local",
-  plan_id: "plan-1",
-  project_slug: "demo",
-  version: 3,
-  expected_close_count: 0,
-  expected_comment_count: 0,
-  expected_reopen_count: 0,
-  items: [
-    { number: 1, create: true, disposition: "migrate" },
-    { number: 2, create: false, disposition: "mirror" },
-  ],
-};
-
-const identity = {
-  projectSlug: "demo",
-  planId: "plan-1",
-  planVersion: 3,
-  phase: "local",
-};
-
-const snap = createConfirmationSnapshot({
-  ...identity,
-  preview,
-});
-assert(snap?.approvalHash === "hash-local-1", "snapshot keeps reviewed hash");
-assert(snap.summary.creates === 1 && snap.summary.updates === 1, "snapshot summary");
-assert(confirmationMatchesContext(snap, identity), "matching context accepts snapshot");
-assert(
-  !confirmationMatchesContext(snap, { ...identity, projectSlug: "other" }),
-  "project switch invalidates snapshot"
-);
-assert(
-  !confirmationMatchesContext(snap, { ...identity, planVersion: 4 }),
-  "plan edit invalidates snapshot"
-);
-assert(
-  !confirmationMatchesContext(snap, { ...identity, phase: "remote" }),
-  "phase change invalidates snapshot"
-);
-
-assert(previewIdentityMatches(preview, identity), "preview identity matches request");
-assert(
-  !previewIdentityMatches({ ...preview, plan_id: "other" }, identity),
-  "mismatched plan id refused"
-);
-assert(
-  !previewIdentityMatches({ ...preview, approval_hash: "" }, identity),
-  "missing hash refused by identity check"
-);
-assert(
-  !previewIdentityMatches(
-    { approval_hash: "x", phase: "local", plan_id: "plan-1", project_slug: "demo" },
-    identity
-  ),
-  "missing version refused"
-);
-
-assert(
-  submittedActionMatchesSnapshot(
-    {
-      payload: {
-        approval_hash: "hash-local-1",
-        manifest: {
-          phase: "local",
-          plan_id: "plan-1",
-          project_slug: "demo",
-          version: 3,
-          expected_close_count: 0,
-          expected_comment_count: 0,
-          expected_reopen_count: 0,
-          items: [{ number: 2 }, { number: 1 }],
-        },
-      },
-    },
-    snap
-  ),
-  "matching submit accepted"
-);
-assert(
-  !submittedActionMatchesSnapshot(
-    {
-      payload: {
-        approval_hash: "hash-other",
-        manifest: {
-          phase: "local",
-          plan_id: "plan-1",
-          project_slug: "demo",
-          version: 3,
-          expected_close_count: 0,
-          expected_comment_count: 0,
-          expected_reopen_count: 0,
-          items: [{ number: 1 }, { number: 2 }],
-        },
-      },
-    },
-    snap
-  ),
-  "hash drift refused"
-);
-assert(
-  !submittedActionMatchesSnapshot(
-    {
-      payload: {
-        approval_hash: "hash-local-1",
-        manifest: {
-          phase: "remote",
-          plan_id: "plan-1",
-          project_slug: "demo",
-          version: 3,
-          expected_close_count: 1,
-          expected_comment_count: 2,
-          expected_reopen_count: 0,
-          items: [{ number: 1 }],
-        },
-      },
-    },
-    snap
-  ),
-  "count and issue drift refused"
-);
-assert(
-  !submittedActionMatchesSnapshot({ payload: { approval_hash: "hash-local-1" } }, snap),
-  "malformed submit refused"
-);
-
-const restored = previewFromConfirmation(snap);
-assert(restored.approval_hash === "hash-local-1", "restore reviewed preview");
-assert(restored.items.length === 2, "restore items");
-assert(
-  createConfirmationSnapshot({
-    projectSlug: "demo",
-    planId: "plan-1",
-    planVersion: 1,
-    phase: "local",
-    preview: {},
-  }) === null,
-  "missing hash refused"
-);
 
 assert(isTerminalJobStatus("done") && isTerminalJobStatus("failed") && isTerminalJobStatus("cancelled"), "terminal statuses");
 assert(!isTerminalJobStatus("running"), "running is not terminal");
@@ -183,7 +34,6 @@ assert(sw.includes("/ui/js/backlog-core.js"), "SW precaches backlog-core.js");
 assert(backlogJs.includes('from "./backlog-core.js"'), "controller imports network-first .js core");
 assert(backlogJs.includes("createConfirmationSnapshot"), "controller binds confirmation snapshots");
 assert(backlogJs.includes("submittedActionMatchesSnapshot"), "submit matched to reviewed snapshot");
-assert(backlogJs.includes("previewIdentityMatches"), "preview identity fail-closed");
 assert(backlogJs.includes("invalidateConfirmationUi"), "UI cleared on invalidation");
 assert(backlogJs.includes("approvalInFlight"), "duplicate submission guard present");
 assert(backlogJs.includes("previewGeneration"), "out-of-order preview generation guard");

@@ -5,17 +5,20 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "tests" / "js" / "backlog_safety_smoke.mjs"
+JS = ROOT / "tests" / "js"
 
 
-def test_backlog_safety_smoke() -> None:
+@pytest.mark.parametrize("name", ["backlog_safety_smoke", "backlog_manifest_smoke"])
+def test_backlog_safety_smoke(name: str) -> None:
     proc = subprocess.run(
-        ["node", str(FIXTURE)],
+        ["node", str(JS / f"{name}.mjs")],
         cwd=ROOT,
         check=False,
         capture_output=True,
         text=True,
     )
     assert proc.returncode == 0, proc.stderr or proc.stdout
-    assert "backlog_safety_smoke: ok" in proc.stdout
+    assert f"{name}: ok" in proc.stdout
