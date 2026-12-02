@@ -422,11 +422,19 @@
           <p class="hint" id="backlog-project-label">No project selected</p>
         </header>
         <div id="backlog-wizard-nav" class="backlog-wizard-wrap"></div>
-        <div class="backlog-toolbar actions">
-          <button type="button" class="primary" id="btn-backlog-scan">Scan backlog</button>
-          <button type="button" class="ghost" id="btn-backlog-plan">Create plan</button>
-          <button type="button" class="ghost" id="btn-backlog-ai">Analyse with AI</button>
-          <button type="button" class="ghost" id="btn-backlog-select-safe">Safe bulk hint</button>
+        <div class="backlog-toolbar actions" data-backlog-toolbar>
+          <button type="button" class="primary" id="btn-backlog-scan" data-backlog-toolbar-action="scan">Scan backlog</button>
+          <button type="button" class="ghost" id="btn-backlog-plan" data-backlog-toolbar-action="plan">Create plan</button>
+          <div class="backlog-toolbar-ai">
+            <button type="button" class="ghost" id="btn-backlog-ai" data-backlog-toolbar-action="ai" aria-describedby="backlog-ai-status">Analyse with AI</button>
+            <p id="backlog-ai-status" class="backlog-ai-status" role="status" aria-live="polite" hidden></p>
+          </div>
+          <details class="backlog-toolbar-more">
+            <summary>More actions</summary>
+            <div class="backlog-toolbar-more-body">
+              <button type="button" class="ghost" id="btn-backlog-select-safe" data-backlog-toolbar-action="safe">Safe bulk hint</button>
+            </div>
+          </details>
         </div>
         <section data-backlog-panel="overview" class="backlog-panel settings-card">
           <h2>Overview</h2>
@@ -474,15 +482,15 @@
           <h2>Editable migration plan</h2>
           <p class="hint">AI chips are suggestions only. Protected rows stay locked until you add an override reason.</p>
           <div id="backlog-plan-body"></div>
-          <div class="actions">
-            <button type="button" class="primary" id="btn-backlog-preview-local">Preview local import</button>
+          <div class="actions backlog-step-actions">
+            <button type="button" class="primary" id="btn-backlog-preview-local" disabled aria-disabled="true">Preview local import</button>
           </div>
         </section>
         <section data-backlog-panel="confirm" class="backlog-panel settings-card" hidden>
           <h2>Confirmation preview</h2>
           <div id="backlog-confirm-body"></div>
-          <div class="actions">
-            <button type="button" class="primary" id="btn-backlog-approve-local">Approve local import</button>
+          <div class="actions backlog-step-actions">
+            <button type="button" class="primary" id="btn-backlog-approve-local" disabled aria-disabled="true">Approve local import</button>
           </div>
         </section>
         <section data-backlog-panel="progress" class="backlog-panel settings-card" hidden>
@@ -496,8 +504,8 @@
         <section data-backlog-panel="closure" class="backlog-panel settings-card" hidden>
           <h2>Eligible closure</h2>
           <div id="backlog-closure-body"></div>
-          <div class="actions">
-            <button type="button" class="primary" id="btn-backlog-approve-remote">Approve forge changes</button>
+          <div class="actions backlog-step-actions">
+            <button type="button" class="primary" id="btn-backlog-approve-remote" disabled aria-disabled="true">Approve forge changes</button>
           </div>
         </section>
         <section data-backlog-panel="history" class="backlog-panel settings-card" hidden>

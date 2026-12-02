@@ -119,6 +119,28 @@ record the provider host, model, field names, and one payload hash per sent batc
 Provider failures, cancellation, malformed data and invalid refs leave deterministic
 recommendations available. Drafts perform no forge operations.
 
+## Dashboard approval payloads
+
+For local apply and remote closure, the v1 preview flattens the same manifest
+that submit places in `action.payload.manifest`. The preview adds
+`schema_version` and `approval_hash`. The server computes the hash over compact,
+ASCII-escaped JSON with sorted object keys and the original array order.
+
+The dashboard validates the phase-specific payload and its hash before
+enabling approval. It retains the entire manifest and requires the pending
+action to match it before posting the reviewed hash and, for remote closure,
+the reviewed operation counts. A mismatch clears confirmation and requires a
+new preview. Submit can reuse a pending action shared with another operator,
+so a mismatch leaves that action pending without approving or rejecting it.
+
+V1 identifies a repository by provider, host, owner, name and stable repository
+ID. The repository slug is the owner/name pair. An issue's explicit identity
+adds the issue number. The provider's raw issue ID is bound indirectly by the
+local source revision and remote snapshot digest. V1 has no separate raw issue
+ID field. Local entries name their destination thread and disposition. Remote
+entries bind the verified local operation and source snapshot, then specify
+forge writes and counts.
+
 ## Recovery contracts
 
 A local detach after a forward forge effect requires verified compensation

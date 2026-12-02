@@ -3,12 +3,16 @@ import { confirmDialog } from "./dom.js";
 import { escapeHtml as escapeSafe, preferences, $, setMsg, state } from "./state.js";
 import { showScreen } from "./screens.js";
 import {
-  approvalPayload,
+  aiJobFeedback,
+  confirmationMatchesContext,
+  createConfirmationSnapshot,
   defaultBulkSelection,
   filterItems,
   groupByCluster,
+  isTerminalJobStatus,
   overviewCounts,
   parseDestinationValue,
+  previewFromConfirmation,
   renderClusterGroups,
   renderComparison,
   renderEmptyState,
@@ -20,12 +24,16 @@ import {
   renderProtectedSection,
   renderSourcesPanel,
   renderWizardNav,
+  submittedActionMatchesSnapshot,
   WIZARD_STEPS,
-} from "./backlog-core.mjs";
+} from "./backlog-core.js";
 
 const HISTORY_KEY = "adhd_hub_backlog_history";
 const MAX_HISTORY = 30;
 let availabilityRequest;
+let approvalInFlight = false;
+let previewGeneration = 0;
+let mutationGeneration = 0;
 
 const session = {
   available: null,
@@ -35,7 +43,7 @@ const session = {
   scan: null,
   items: [],
   plan: null,
-  preview: null,
+  confirmation: null,
   phase: "local",
   operationId: null,
   operation: null,
@@ -50,6 +58,40 @@ const session = {
     query: "",
   },
 };
+
+function confirmationContext(phase = session.phase) {
+  return {
+    projectSlug: projectSlug(),
+    planId: session.plan?.plan_id || null,
+    planVersion: session.plan?.version,
+    scanId: session.plan?.scan_id,
+    policyHash: session.plan?.policy_hash,
+    refreshReason: phase === "remote" ? null : undefined,
+    phase,
+  };
+}
+
+function clearConfirmation() {
+  previewGeneration += 1;
+  session.confirmation = null;
+}
+
+function bumpMutationGeneration() {
+  mutationGeneration += 1;
+}
+
+function invalidateConfirmationUi() {
+  clearConfirmation();
+  paintConfirm();
+  paintClosure();
+  syncActionAvailability();
+}
+
+function activeConfirmation(phase = session.phase) {
+  const snap = session.confirmation;
+  if (!confirmationMatchesContext(snap, confirmationContext(phase))) return null;
+  return snap;
+}
 
 function root() {
   return $("backlog-view");
@@ -95,7 +137,7 @@ async function waitJob(jobId, { timeoutMs = 60000 } = {}) {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     const hit = await api(`/forge/jobs/${encodeURIComponent(jobId)}`).catch(() => null);
-    if (hit?.status === "done" || hit?.status === "failed" || hit?.status === "cancelled") {
+    if (isTerminalJobStatus(hit?.status)) {
       return hit;
     }
     await new Promise((resolve) => setTimeout(resolve, 400));
@@ -117,6 +159,123 @@ async function loadScanItems(scanId) {
   return rows;
 }
 
+function setControlEnabled(el, enabled) {
+  if (!el) return;
+  el.disabled = !enabled;
+  el.setAttribute("aria-disabled", enabled ? "false" : "true");
+}
+
+function clearAiStatus() {
+  const status = $("backlog-ai-status");
+  if (!status) return;
+  status.hidden = true;
+  status.textContent = "";
+  status.classList.remove("is-error", "is-pending", "is-success");
+}
+
+function showAiStatus(message, { variant = "info" } = {}) {
+  const status = $("backlog-ai-status");
+  if (!status) return;
+  status.hidden = !message;
+  status.textContent = message || "";
+  status.classList.toggle("is-error", variant === "error" || variant === "failed");
+  status.classList.toggle("is-pending", variant === "pending");
+  status.classList.toggle("is-success", variant === "success");
+}
+
+function paintToolbar() {
+  const toolbar = root()?.querySelector("[data-backlog-toolbar]");
+  if (!toolbar) return;
+  const step = session.step;
+  const primaryByStep = {
+    overview: "scan",
+    scan: "plan",
+    suggestions: "ai",
+    plan: "plan",
+    confirm: "scan",
+    progress: "scan",
+    closure: "scan",
+    history: "scan",
+    recovery: "scan",
+  };
+  const primary = primaryByStep[step] || "scan";
+  const more = toolbar.querySelector(".backlog-toolbar-more");
+  const moreBody = toolbar.querySelector(".backlog-toolbar-more-body");
+  const narrow =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(max-width: 720px)").matches;
+
+  toolbar.querySelectorAll("[data-backlog-toolbar-action]").forEach((button) => {
+    const action = button.dataset.backlogToolbarAction;
+    const isPrimary = action === primary;
+    button.classList.toggle("primary", isPrimary);
+    button.classList.toggle("ghost", !isPrimary);
+    button.dataset.backlogPriority = isPrimary ? "primary" : "secondary";
+    if (!more || !moreBody) return;
+    if (action === "safe") {
+      if (button.parentElement !== moreBody) moreBody.appendChild(button);
+      return;
+    }
+    const aiWrap = toolbar.querySelector(".backlog-toolbar-ai");
+    if (action === "ai" && aiWrap) {
+      if (narrow && !isPrimary) {
+        if (aiWrap.parentElement !== moreBody) moreBody.appendChild(aiWrap);
+      } else if (aiWrap.parentElement !== toolbar) {
+        toolbar.insertBefore(aiWrap, more);
+      }
+      return;
+    }
+    if (narrow && !isPrimary) {
+      if (button.parentElement !== moreBody) moreBody.appendChild(button);
+    } else if (button.parentElement === moreBody) {
+      toolbar.insertBefore(button, more);
+    }
+  });
+
+  if (more) {
+    const hasSecondary = Boolean(moreBody?.querySelector("[data-backlog-toolbar-action]"));
+    const showSafe = step === "plan";
+    more.hidden = !(hasSecondary && (narrow || showSafe));
+    if (more.hidden) more.open = false;
+  }
+  setControlEnabled($("btn-backlog-scan"), Boolean(projectSlug()));
+  setControlEnabled($("btn-backlog-plan"), Boolean(session.scanId));
+  setControlEnabled($("btn-backlog-ai"), Boolean(session.scanId));
+  setControlEnabled($("btn-backlog-select-safe"), Boolean(session.plan));
+}
+
+function syncActionAvailability() {
+  const hasLocalPreview = Boolean(activeConfirmation("local"));
+  const hasRemotePreview = Boolean(activeConfirmation("remote"));
+  const busy = approvalInFlight;
+  setControlEnabled($("btn-backlog-preview-local"), Boolean(session.plan) && !busy);
+  setControlEnabled($("btn-backlog-approve-local"), hasLocalPreview && !busy);
+  setControlEnabled($("btn-backlog-preview-remote"), Boolean(session.plan) && !busy);
+  setControlEnabled($("btn-backlog-approve-remote"), hasRemotePreview && !busy);
+  paintToolbar();
+  if (busy) {
+    setControlEnabled($("btn-backlog-scan"), false);
+    setControlEnabled($("btn-backlog-plan"), false);
+    setControlEnabled($("btn-backlog-ai"), false);
+    setControlEnabled($("btn-backlog-select-safe"), false);
+  }
+}
+
+function focusActiveStep() {
+  const currentPanel = panel(session.step);
+  const heading = currentPanel?.querySelector("h2");
+  if (heading) {
+    if (!heading.hasAttribute("tabindex")) heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+    return;
+  }
+  const navCurrent =
+    root()?.querySelector(".backlog-stepper-compact .backlog-stepper-label") ||
+    root()?.querySelector('.backlog-wizard-step.is-current button');
+  navCurrent?.focus?.({ preventScroll: true });
+}
+
 function paintShell() {
   const view = root();
   if (!view) return;
@@ -136,6 +295,7 @@ function paintShell() {
   if (projectLabel) {
     projectLabel.textContent = projectSlug() ? `Project ${projectSlug()}` : "No project selected";
   }
+  syncActionAvailability();
 }
 
 function paintOverview() {
@@ -291,13 +451,30 @@ function wirePlanEditor(host) {
 
 async function patchItem(issueNumber, edit) {
   if (!session.plan) return;
-  session.plan = await api(`/backlog/plans/${encodeURIComponent(session.plan.plan_id)}`, {
+  const requestProject = projectSlug();
+  const requestPlanId = session.plan.plan_id;
+  const requestVersion = session.plan.version;
+  const generation = ++mutationGeneration;
+  invalidateConfirmationUi();
+  const updated = await api(`/backlog/plans/${encodeURIComponent(requestPlanId)}`, {
     method: "PATCH",
     body: JSON.stringify({
-      expected_version: session.plan.version,
+      expected_version: requestVersion,
       items: [{ issue_number: issueNumber, ...edit }],
     }),
   });
+  if (generation !== mutationGeneration) return;
+  if (
+    projectSlug() !== requestProject ||
+    session.plan?.plan_id !== requestPlanId ||
+    (session.plan && session.plan.plan_id !== updated?.plan_id)
+  ) {
+    return;
+  }
+  if (updated?.project_slug && updated.project_slug !== requestProject) return;
+  if (updated?.plan_id && updated.plan_id !== requestPlanId) return;
+  session.plan = updated;
+  invalidateConfirmationUi();
   paintPlan();
   paintOverview();
   setMsg("Plan updated.");
@@ -306,7 +483,10 @@ async function patchItem(issueNumber, edit) {
 function paintConfirm() {
   const host = $("backlog-confirm-body");
   if (!host) return;
-  host.innerHTML = renderPreviewSummary(session.preview, session.phase);
+  const snap = activeConfirmation("local");
+  host.innerHTML = snap
+    ? renderPreviewSummary(previewFromConfirmation(snap), "local")
+    : renderEmptyState("no_items");
 }
 
 function paintProgress() {
@@ -358,14 +538,15 @@ function paintRecovery() {
 function paintClosure() {
   const host = $("backlog-closure-body");
   if (!host) return;
-  if (!session.preview || session.phase !== "remote") {
+  const snap = activeConfirmation("remote");
+  if (!snap) {
     host.innerHTML = `<p class="hint">After local results are verified, preview eligible forge changes here. Nothing closes until you confirm counts.</p>`;
     return;
   }
-  host.innerHTML = renderPreviewSummary(session.preview, "remote");
+  host.innerHTML = renderPreviewSummary(previewFromConfirmation(snap), "remote");
 }
 
-function setStep(step) {
+function setStep(step, { focus = false } = {}) {
   session.step = WIZARD_STEPS.some((row) => row.id === step) ? step : "overview";
   paintShell();
   if (session.step === "overview") paintOverview();
@@ -377,6 +558,10 @@ function setStep(step) {
   if (session.step === "closure") paintClosure();
   if (session.step === "history") paintHistory();
   if (session.step === "recovery") paintRecovery();
+  syncActionAvailability();
+  if (focus) {
+    queueMicrotask(() => focusActiveStep());
+  }
 }
 
 async function askOperatorKey(title, body) {
@@ -398,8 +583,24 @@ async function askOperatorKey(title, body) {
 }
 
 export async function openBacklog({ projectSlug: slug, scanId } = {}) {
-  if (slug) session.projectSlug = slug;
-  else if (state.projectFilter) session.projectSlug = state.projectFilter;
+  const nextSlug = slug || state.projectFilter || null;
+  if (session.projectSlug && nextSlug && session.projectSlug !== nextSlug) {
+    clearTimeout(session.pollTimer);
+    bumpMutationGeneration();
+    clearConfirmation();
+    Object.assign(session, {
+      scanId: null,
+      scan: null,
+      items: [],
+      plan: null,
+      operationId: null,
+      operation: null,
+      selectedIssue: null,
+      phase: "local",
+      step: "overview",
+    });
+  }
+  session.projectSlug = nextSlug;
   showScreen("backlog");
   await detectAvailable();
   if (scanId) {
@@ -407,8 +608,9 @@ export async function openBacklog({ projectSlug: slug, scanId } = {}) {
     if (scan.project_slug !== slug) throw new Error("This scan belongs to another project.");
     const items = await loadScanItems(scanId);
     clearTimeout(session.pollTimer);
+    clearConfirmation();
     Object.assign(session, {
-      scanId, scan, items, plan: null, preview: null, operationId: null, operation: null,
+      scanId, scan, items, plan: null, operationId: null, operation: null,
       selectedIssue: null, phase: "local", step: "suggestions",
     });
   }
@@ -437,7 +639,7 @@ export async function startBacklogScan() {
   session.scan = await api(`/backlog/scans/${encodeURIComponent(receipt.scan_id)}`);
   session.items = await loadScanItems(receipt.scan_id);
   session.plan = null;
-  session.preview = null;
+  clearConfirmation();
   session.operation = null;
   setStep("scan");
   setMsg(
@@ -456,6 +658,7 @@ export async function createBacklogPlan() {
     method: "POST",
     body: JSON.stringify({ scan_id: session.scanId }),
   });
+  clearConfirmation();
   setStep("plan");
   setMsg("Draft plan created from deterministic results.");
 }
@@ -463,30 +666,42 @@ export async function createBacklogPlan() {
 export async function requestAiSuggestions() {
   if (!session.scanId) {
     setMsg("Scan first.");
+    showAiStatus("Scan first, then analyse.", { variant: "error" });
     return;
   }
+  clearAiStatus();
   try {
     const receipt = await api(`/backlog/scans/${encodeURIComponent(session.scanId)}/ai-suggestions`, {
       method: "POST",
       body: "{}",
     });
-    setMsg("Analysing with AI…");
-    await waitJob(receipt.job_id);
+    const pending = aiJobFeedback("running");
+    setMsg(pending.message);
+    showAiStatus(pending.message, { variant: pending.variant });
+    const job = await waitJob(receipt.job_id);
+    const feedback = aiJobFeedback(job?.status);
+    if (job?.status !== "done") {
+      showAiStatus(feedback.message, { variant: feedback.variant });
+      setMsg(feedback.message, { error: true });
+      return;
+    }
     session.items = await loadScanItems(session.scanId);
     if (session.plan) {
       session.plan = await api(`/backlog/plans/${encodeURIComponent(session.plan.plan_id)}`);
+      clearConfirmation();
     }
     paintScan();
     paintPlan();
     paintCompare();
-    setMsg("AI suggestions refreshed. They stay advisory until you accept them.");
+    showAiStatus(feedback.message, { variant: feedback.variant });
+    setMsg(feedback.message);
   } catch (err) {
-    setMsg(
+    const message =
       err.status === 403
         ? "AI suggestions are not enabled for this Hub or project."
-        : err.message || "AI suggestions unavailable. Deterministic flow still works.",
-      { error: true }
-    );
+        : err.message || "AI suggestions unavailable. Deterministic flow still works.";
+    showAiStatus(message, { variant: "error" });
+    setMsg(message, { error: true });
   }
 }
 
@@ -495,90 +710,136 @@ export async function previewPhase(phase = "local") {
     setMsg("Create a plan first.");
     return;
   }
-  session.phase = phase;
+  const context = confirmationContext(phase);
+  // Invalidate immediately when a replacement preview starts (not only when it finishes).
+  invalidateConfirmationUi();
+  const generation = previewGeneration;
   const body = { phase };
   if (phase === "remote") {
-    const eligible = (session.plan.items || [])
+    body.issue_numbers = session.plan.items
       .filter((item) => item.disposition === "migrate" || item.disposition === "consolidate")
       .map((item) => item.issue_number)
       .slice(0, 25);
-    body.issue_numbers = eligible;
   }
-  session.preview = await api(`/backlog/plans/${encodeURIComponent(session.plan.plan_id)}/preview`, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
-  setStep(phase === "remote" ? "closure" : "confirm");
+  const issueNumbers = body.issue_numbers ??
+    session.plan.items.filter((item) => item.disposition !== "skip").map((item) => item.issue_number);
+  try {
+    const preview = await api(`/backlog/plans/${encodeURIComponent(context.planId)}/preview`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    if (generation !== previewGeneration) return;
+    const snapshot = createConfirmationSnapshot({ ...context, issueNumbers, preview });
+    if (!snapshot) {
+      invalidateConfirmationUi();
+      setMsg("The Hub returned an invalid confirmation preview. Preview again before approving.", {
+        error: true,
+      });
+      return;
+    }
+    if (!confirmationMatchesContext(snapshot, confirmationContext(phase))) return;
+    session.confirmation = snapshot;
+    session.phase = phase;
+    setStep(phase === "remote" ? "closure" : "confirm");
+    syncActionAvailability();
+  } catch (err) {
+    if (generation !== previewGeneration) return;
+    // A failed preview must never leave a previous confirmation eligible.
+    session.phase = phase;
+    invalidateConfirmationUi();
+    if (err.status === 401) {
+      setMsg(err.message || "Your session ended. Sign in to continue.", { error: true });
+      return;
+    }
+    setMsg(err.message || "Preview failed.", { error: true });
+    setStep(phase === "remote" ? "closure" : "confirm");
+  }
 }
 
 export async function submitAndApprove(phase = "local") {
-  if (!session.plan) {
-    setMsg("Create a plan first.");
+  if (approvalInFlight) return;
+  const snap = activeConfirmation(phase);
+  if (!snap) {
+    setMsg("Preview this step again before approving.");
+    syncActionAvailability();
     return;
   }
-  if (!session.preview || session.phase !== phase) {
-    await previewPhase(phase);
+  approvalInFlight = true;
+  syncActionAvailability();
+  try {
+    const key = await askOperatorKey(
+      phase === "remote" ? "Approve forge changes?" : "Approve local import?",
+      phase === "remote"
+        ? "This sends labels, comments, and closes for the listed issues. Hub data stays as already imported."
+        : "This writes Hub threads and source links only. No forge issue is closed in this step."
+    );
+    if (!key) return;
+    if (!activeConfirmation(phase) || activeConfirmation(phase) !== snap) {
+      setMsg("Confirmation expired. Preview again before approving.", { error: true });
+      return;
+    }
+    const manifest = snap.manifest;
+    const body = { phase: manifest.phase };
+    if (phase === "remote") {
+      body.issue_numbers = manifest.items.map((row) => row.number);
+    }
+    const submitted = await api(`/backlog/plans/${encodeURIComponent(manifest.plan_id)}/submit`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    if (activeConfirmation(phase) !== snap) {
+      setMsg("Confirmation expired during submit. Preview again.", { error: true });
+      return;
+    }
+    const action = submitted?.action;
+    // Submit may return a shared pending action. Leave it pending if this review cannot approve it.
+    if (submitted?.pending !== true || !submittedActionMatchesSnapshot(action, snap)) {
+      invalidateConfirmationUi();
+      setMsg("The submitted plan differs from this confirmation. Preview and confirm it again.", {
+        error: true,
+      });
+      return;
+    }
+    const approveBody =
+      phase === "remote"
+        ? {
+            confirm_remote_changes: true,
+            approval_hash: snap.approvalHash,
+            expected_close_count: manifest.expected_close_count,
+            expected_comment_count: manifest.expected_comment_count,
+            expected_reopen_count: manifest.expected_reopen_count,
+          }
+        : {
+            confirm_backlog_plan: true,
+            approval_hash: snap.approvalHash,
+          };
+    const approved = await api(`/pending-actions/${encodeURIComponent(action.id)}/approve`, {
+      method: "POST",
+      headers: { "X-Hub-Backlog-Approval": key },
+      body: JSON.stringify(approveBody),
+    });
+    clearConfirmation();
+    session.operationId = approved.operation_id;
+    if (approved.job_id) {
+      await waitJob(approved.job_id).catch(() => null);
+    }
+    await openOperation(approved.operation_id);
+    rememberHistory({
+      operation_id: approved.operation_id,
+      project_slug: projectSlug(),
+      label: `${phase} · ${projectSlug() || "project"}`,
+      status: session.operation?.status || "queued",
+      when: new Date().toISOString(),
+    });
+    setStep("progress");
+    setMsg("Backend accepted the approval. Showing verified operation state.");
+  } catch (err) {
+    if (activeConfirmation(phase) === snap) invalidateConfirmationUi();
+    setMsg(err.message || "Approval failed.", { error: true });
+  } finally {
+    approvalInFlight = false;
+    syncActionAvailability();
   }
-  const key = await askOperatorKey(
-    phase === "remote" ? "Approve forge changes?" : "Approve local import?",
-    phase === "remote"
-      ? "This sends labels, comments, and closes for the listed issues. Hub data stays as already imported."
-      : "This writes Hub threads and source links only. No forge issue is closed in this step."
-  );
-  if (!key) return;
-  const body = { phase };
-  if (phase === "remote") {
-    body.issue_numbers = (session.preview.items || []).map((row) => row.number);
-  }
-  const submitted = await api(`/backlog/plans/${encodeURIComponent(session.plan.plan_id)}/submit`, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
-  const action = submitted.action;
-  const payload = approvalPayload(phase, action.payload?.manifest ? {
-    ...session.preview,
-    approval_hash: action.payload.approval_hash,
-    expected_close_count: action.payload.manifest.expected_close_count,
-    expected_comment_count: action.payload.manifest.expected_comment_count,
-    expected_reopen_count: action.payload.manifest.expected_reopen_count,
-  } : session.preview, key);
-  if (!payload) {
-    setMsg("Missing approval hash.", { error: true });
-    return;
-  }
-  // Recompute from action payload to avoid optimistic frontend hashes.
-  const approveBody =
-    phase === "remote"
-      ? {
-          confirm_remote_changes: true,
-          approval_hash: action.payload.approval_hash,
-          expected_close_count: action.payload.manifest.expected_close_count,
-          expected_comment_count: action.payload.manifest.expected_comment_count,
-          expected_reopen_count: action.payload.manifest.expected_reopen_count,
-        }
-      : {
-          confirm_backlog_plan: true,
-          approval_hash: action.payload.approval_hash,
-        };
-  const approved = await api(`/pending-actions/${encodeURIComponent(action.id)}/approve`, {
-    method: "POST",
-    headers: { "X-Hub-Backlog-Approval": key },
-    body: JSON.stringify(approveBody),
-  });
-  session.operationId = approved.operation_id;
-  if (approved.job_id) {
-    await waitJob(approved.job_id).catch(() => null);
-  }
-  await openOperation(approved.operation_id);
-  rememberHistory({
-    operation_id: approved.operation_id,
-    project_slug: projectSlug(),
-    label: `${phase} · ${projectSlug() || "project"}`,
-    status: session.operation?.status || "queued",
-    when: new Date().toISOString(),
-  });
-  setStep("progress");
-  setMsg("Backend accepted the approval. Showing verified operation state.");
 }
 
 async function openOperation(operationId) {
@@ -825,11 +1086,17 @@ export function bindBacklog() {
 
   view.addEventListener("click", (event) => {
     const stepBtn = event.target.closest("[data-backlog-step]");
-    if (stepBtn) {
-      setStep(stepBtn.dataset.backlogStep);
+    if (stepBtn && !stepBtn.disabled) {
+      setStep(stepBtn.dataset.backlogStep, { focus: true });
       return;
     }
   });
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    const mq = window.matchMedia("(max-width: 720px)");
+    const onViewport = () => paintToolbar();
+    if (typeof mq.addEventListener === "function") mq.addEventListener("change", onViewport);
+    else if (typeof mq.addListener === "function") mq.addListener(onViewport);
+  }
 
   $("btn-backlog-scan")?.addEventListener("click", () =>
     startBacklogScan().catch((err) => setMsg(err.message, { error: true }))
@@ -881,15 +1148,25 @@ export function backlogAvailable() {
   return session.available;
 }
 
+function syncMobileNavBacklogClass(available) {
+  document.querySelectorAll(".mobile-nav").forEach((nav) => {
+    nav.classList.toggle("mobile-nav--with-backlog", Boolean(available));
+  });
+}
+
 export function resetBacklogAvailability() {
   availabilityRequest?.abort();
   session.available = false;
+  approvalInFlight = false;
+  clearConfirmation();
   document.querySelectorAll("[data-backlog-enabled]").forEach((el) => { el.hidden = true; });
+  syncMobileNavBacklogClass(false);
   const rows = $("backlog-health-rows");
   if (rows) {
     rows.replaceChildren();
     rows.hidden = true;
   }
+  syncActionAvailability();
 }
 
 export async function refreshBacklogAvailability() {
@@ -901,6 +1178,7 @@ export async function refreshBacklogAvailability() {
   document.querySelectorAll("[data-backlog-enabled]").forEach((el) => {
     el.hidden = !available;
   });
+  syncMobileNavBacklogClass(available);
   if (available) await loadBacklogHealth({ signal });
   return available && !signal.aborted;
 }

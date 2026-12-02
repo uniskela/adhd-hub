@@ -30,7 +30,7 @@ def test_backlog_ui_smoke() -> None:
 def test_backlog_ui_assets_served(tmp_path: Path) -> None:
     settings = Settings(data_dir=tmp_path / "data", auth_token="secret", backlog_enabled=True)
     with TestClient(create_app(settings)) as client:
-        for name in ("backlog-core.mjs", "backlog.js"):
+        for name in ("backlog-core.js", "backlog.js"):
             res = client.get(f"/ui/js/{name}")
             assert res.status_code == 200, name
             assert res.headers.get("cache-control") == "no-cache"
@@ -40,7 +40,7 @@ def test_backlog_ui_assets_served(tmp_path: Path) -> None:
         assert b'data-screen="backlog"' in page.content
         sw = client.get("/ui/sw.js")
         assert sw.status_code == 200
-        assert b"/ui/js/backlog-core.mjs" in sw.content
+        assert b"/ui/js/backlog-core.js" in sw.content
         assert b"/ui/js/backlog.js" in sw.content
         cfg = client.get("/api/ai/config", headers={"Authorization": "Bearer secret"})
         assert cfg.status_code == 200
