@@ -117,6 +117,102 @@ async function loadScanItems(scanId) {
   return rows;
 }
 
+function setControlEnabled(el, enabled) {
+  if (!el) return;
+  el.disabled = !enabled;
+  el.setAttribute("aria-disabled", enabled ? "false" : "true");
+}
+
+function clearAiStatus() {
+  const status = $("backlog-ai-status");
+  if (!status) return;
+  status.hidden = true;
+  status.textContent = "";
+  status.classList.remove("is-error");
+}
+
+function showAiStatus(message, { error = false } = {}) {
+  const status = $("backlog-ai-status");
+  if (!status) return;
+  status.hidden = !message;
+  status.textContent = message || "";
+  status.classList.toggle("is-error", Boolean(error && message));
+}
+
+function paintToolbar() {
+  const toolbar = root()?.querySelector("[data-backlog-toolbar]");
+  if (!toolbar) return;
+  const step = session.step;
+  const primaryByStep = {
+    overview: "scan",
+    scan: "plan",
+    suggestions: "ai",
+    plan: "plan",
+    confirm: "scan",
+    progress: "scan",
+    closure: "scan",
+    history: "scan",
+    recovery: "scan",
+  };
+  const primary = primaryByStep[step] || "scan";
+  const more = toolbar.querySelector(".backlog-toolbar-more");
+  const moreBody = toolbar.querySelector(".backlog-toolbar-more-body");
+  const narrow =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(max-width: 720px)").matches;
+
+  toolbar.querySelectorAll("[data-backlog-toolbar-action]").forEach((button) => {
+    const action = button.dataset.backlogToolbarAction;
+    const isPrimary = action === primary;
+    button.classList.toggle("primary", isPrimary);
+    button.classList.toggle("ghost", !isPrimary);
+    button.dataset.backlogPriority = isPrimary ? "primary" : "secondary";
+    if (!more || !moreBody) return;
+    if (action === "safe") {
+      if (button.parentElement !== moreBody) moreBody.appendChild(button);
+      return;
+    }
+    const aiWrap = toolbar.querySelector(".backlog-toolbar-ai");
+    if (action === "ai" && aiWrap) {
+      if (narrow && !isPrimary) {
+        if (aiWrap.parentElement !== moreBody) moreBody.appendChild(aiWrap);
+      } else if (aiWrap.parentElement !== toolbar) {
+        toolbar.insertBefore(aiWrap, more);
+      }
+      return;
+    }
+    if (narrow && !isPrimary) {
+      if (button.parentElement !== moreBody) moreBody.appendChild(button);
+    } else if (button.parentElement === moreBody) {
+      toolbar.insertBefore(button, more);
+    }
+  });
+
+  if (more) {
+    const hasSecondary = Boolean(moreBody?.querySelector("[data-backlog-toolbar-action]"));
+    const showSafe = step === "plan";
+    more.hidden = !(hasSecondary && (narrow || showSafe));
+    if (more.hidden) more.open = false;
+  }
+  setControlEnabled($("btn-backlog-scan"), Boolean(projectSlug()));
+  setControlEnabled($("btn-backlog-plan"), Boolean(session.scanId));
+  setControlEnabled($("btn-backlog-ai"), Boolean(session.scanId));
+  setControlEnabled($("btn-backlog-select-safe"), Boolean(session.plan));
+}
+
+function syncActionAvailability() {
+  const hasLocalPreview =
+    Boolean(session.preview?.approval_hash) && session.phase === "local";
+  const hasRemotePreview =
+    Boolean(session.preview?.approval_hash) && session.phase === "remote";
+  setControlEnabled($("btn-backlog-preview-local"), Boolean(session.plan));
+  setControlEnabled($("btn-backlog-approve-local"), hasLocalPreview);
+  setControlEnabled($("btn-backlog-preview-remote"), Boolean(session.plan));
+  setControlEnabled($("btn-backlog-approve-remote"), hasRemotePreview);
+  paintToolbar();
+}
+
 function paintShell() {
   const view = root();
   if (!view) return;
@@ -136,6 +232,7 @@ function paintShell() {
   if (projectLabel) {
     projectLabel.textContent = projectSlug() ? `Project ${projectSlug()}` : "No project selected";
   }
+  syncActionAvailability();
 }
 
 function paintOverview() {
@@ -377,6 +474,7 @@ function setStep(step) {
   if (session.step === "closure") paintClosure();
   if (session.step === "history") paintHistory();
   if (session.step === "recovery") paintRecovery();
+  syncActionAvailability();
 }
 
 async function askOperatorKey(title, body) {
@@ -463,14 +561,17 @@ export async function createBacklogPlan() {
 export async function requestAiSuggestions() {
   if (!session.scanId) {
     setMsg("Scan first.");
+    showAiStatus("Scan first, then analyse.", { error: true });
     return;
   }
+  clearAiStatus();
   try {
     const receipt = await api(`/backlog/scans/${encodeURIComponent(session.scanId)}/ai-suggestions`, {
       method: "POST",
       body: "{}",
     });
     setMsg("Analysing with AI…");
+    showAiStatus("Analysing with AI…");
     await waitJob(receipt.job_id);
     session.items = await loadScanItems(session.scanId);
     if (session.plan) {
@@ -479,14 +580,15 @@ export async function requestAiSuggestions() {
     paintScan();
     paintPlan();
     paintCompare();
+    clearAiStatus();
     setMsg("AI suggestions refreshed. They stay advisory until you accept them.");
   } catch (err) {
-    setMsg(
+    const message =
       err.status === 403
         ? "AI suggestions are not enabled for this Hub or project."
-        : err.message || "AI suggestions unavailable. Deterministic flow still works.",
-      { error: true }
-    );
+        : err.message || "AI suggestions unavailable. Deterministic flow still works.";
+    showAiStatus(message, { error: true });
+    setMsg(message, { error: true });
   }
 }
 
@@ -509,6 +611,7 @@ export async function previewPhase(phase = "local") {
     body: JSON.stringify(body),
   });
   setStep(phase === "remote" ? "closure" : "confirm");
+  syncActionAvailability();
 }
 
 export async function submitAndApprove(phase = "local") {
@@ -825,11 +928,17 @@ export function bindBacklog() {
 
   view.addEventListener("click", (event) => {
     const stepBtn = event.target.closest("[data-backlog-step]");
-    if (stepBtn) {
+    if (stepBtn && !stepBtn.disabled) {
       setStep(stepBtn.dataset.backlogStep);
       return;
     }
   });
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    const mq = window.matchMedia("(max-width: 720px)");
+    const onViewport = () => paintToolbar();
+    if (typeof mq.addEventListener === "function") mq.addEventListener("change", onViewport);
+    else if (typeof mq.addListener === "function") mq.addListener(onViewport);
+  }
 
   $("btn-backlog-scan")?.addEventListener("click", () =>
     startBacklogScan().catch((err) => setMsg(err.message, { error: true }))
@@ -881,10 +990,17 @@ export function backlogAvailable() {
   return session.available;
 }
 
+function syncMobileNavBacklogClass(available) {
+  document.querySelectorAll(".mobile-nav").forEach((nav) => {
+    nav.classList.toggle("mobile-nav--with-backlog", Boolean(available));
+  });
+}
+
 export function resetBacklogAvailability() {
   availabilityRequest?.abort();
   session.available = false;
   document.querySelectorAll("[data-backlog-enabled]").forEach((el) => { el.hidden = true; });
+  syncMobileNavBacklogClass(false);
   const rows = $("backlog-health-rows");
   if (rows) {
     rows.replaceChildren();
@@ -901,6 +1017,7 @@ export async function refreshBacklogAvailability() {
   document.querySelectorAll("[data-backlog-enabled]").forEach((el) => {
     el.hidden = !available;
   });
+  syncMobileNavBacklogClass(available);
   if (available) await loadBacklogHealth({ signal });
   return available && !signal.aborted;
 }

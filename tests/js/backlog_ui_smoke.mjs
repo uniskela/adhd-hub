@@ -201,6 +201,8 @@ const previewLocal = renderPreviewSummary(
 );
 assert(previewLocal.includes("No forge writes"), "local preview consequences");
 assert(previewLocal.includes("abc"), "approval hash shown");
+assert(previewLocal.includes("backlog-preview-list"), "preview list present");
+assert(!previewLocal.includes("<details"), "small preview stays expanded");
 
 const previewRemote = renderPreviewSummary(
   {
@@ -212,6 +214,20 @@ const previewRemote = renderPreviewSummary(
   "remote"
 );
 assert(previewRemote.includes("Confirm 1 close"), "remote preview counts");
+
+const largePreview = renderPreviewSummary(
+  {
+    approval_hash: "big",
+    items: Array.from({ length: 8 }, (_, i) => ({
+      number: i + 1,
+      create: true,
+      disposition: "migrate",
+    })),
+  },
+  "local"
+);
+assert(largePreview.includes("<details"), "large confirmation collapses");
+assert(largePreview.includes("8 issues in this confirmation"), "collapse summary count");
 
 const importedOp = {
   status: "completed",
@@ -270,6 +286,11 @@ assert(sourcesHtml.includes("Primary"), "sources panel");
 
 const nav = renderWizardNav("plan", { remoteEligible: false });
 assert(nav.includes('aria-current="step"'), "wizard current step");
+assert(nav.includes("backlog-stepper-compact"), "compact mobile step indicator");
+assert(nav.includes('data-backlog-step-nav="prev"'), "previous step control");
+assert(nav.includes('data-backlog-step-nav="next"'), "next step control");
+assert(nav.includes("All steps"), "accessible all-steps menu");
+assert(nav.includes("Edit plan"), "current step label");
 assert(!nav.includes("Eligible closure"), "closure hidden until eligible");
 assert(renderWizardNav("closure", { remoteEligible: true }).includes("Eligible closure"), "closure when eligible");
 
@@ -303,8 +324,12 @@ assert(html.includes('id="backlog-view"'), "backlog view markup");
 assert(html.includes('data-screen="backlog"'), "nav entry");
 assert(html.includes('id="btn-backlog-ai"'), "AI action");
 assert(html.includes("Analyse with AI"), "AI button copy");
+assert(html.includes('id="backlog-ai-status"'), "inline AI status region");
 assert(html.includes('id="btn-backlog-approve-local"'), "local approve");
 assert(html.includes('id="btn-backlog-approve-remote"'), "remote approve");
+assert(html.includes('id="btn-backlog-approve-local" disabled'), "approve local starts disabled");
+assert(html.includes('id="btn-backlog-approve-remote" disabled'), "approve remote starts disabled");
+assert(html.includes("backlog-toolbar-more"), "secondary actions disclosure");
 assert(html.includes('id="backlog-filter-disposition"'), "filters");
 assert(html.includes('id="btn-notes-sources"'), "thread sources entry");
 assert(screensJs.includes('"backlog"'), "screens know backlog");
@@ -316,6 +341,9 @@ assert(backlogJs.includes("/pending-actions/"), "approvals go through pending ac
 assert(backlogJs.includes("confirmDialog"), "confirmation can cancel");
 assert(backlogJs.includes("/forge/jobs/"), "job wait uses forge job detail");
 assert(backlogJs.includes('"/ai/config"') || backlogJs.includes("'/ai/config'"), "availability from ai config");
+assert(backlogJs.includes("syncActionAvailability"), "client disables actions without prerequisites");
+assert(backlogJs.includes("showAiStatus"), "AI failure shown near action");
+assert(backlogJs.includes("mobile-nav--with-backlog"), "mobile nav adapts when backlog enabled");
 assert(!backlogJs.includes("confirm_backlog_plan: true,\n    approval_hash: session"), "no homemade hash");
 assert(sw.includes("/ui/js/backlog-core.mjs"), "sw precaches core");
 assert(sw.includes("/ui/js/backlog.js"), "sw precaches controller");
@@ -324,5 +352,8 @@ assert(initPy.includes('"backlog.js"'), "UI allowlist includes controller");
 assert(css.includes(".backlog-panel"), "backlog styles present");
 assert(css.includes("padding: 1rem 1.1rem 1.15rem"), "panel padding present");
 assert(css.includes("prefers-reduced-motion"), "reduced motion honored");
+assert(css.includes(".backlog-stepper-compact"), "compact stepper styles");
+assert(css.includes("mobile-nav--with-backlog"), "five-item mobile nav styles");
+assert(css.includes("safe-area-inset-bottom"), "safe-area clearance retained");
 
 console.log("backlog_ui_smoke: ok");

@@ -196,18 +196,46 @@ export function aiUncertaintyLabel(level) {
   return "Uncertainty unknown";
 }
 
+export function wizardSteps({ remoteEligible = false } = {}) {
+  return WIZARD_STEPS.filter((step) => remoteEligible || step.id !== "closure");
+}
+
 export function renderWizardNav(activeStep, { remoteEligible = false } = {}) {
-  const steps = WIZARD_STEPS.filter((step) => remoteEligible || step.id !== "closure");
-  return `<ol class="backlog-wizard" aria-label="Migration steps">${steps
+  const steps = wizardSteps({ remoteEligible });
+  const index = Math.max(
+    0,
+    steps.findIndex((step) => step.id === activeStep)
+  );
+  const current = steps[index] || steps[0];
+  const prev = index > 0 ? steps[index - 1] : null;
+  const next = index < steps.length - 1 ? steps[index + 1] : null;
+  const list = `<ol class="backlog-wizard backlog-wizard-full" aria-label="Migration steps">${steps
     .map((step) => {
-      const current = step.id === activeStep;
-      return `<li class="backlog-wizard-step${current ? " is-current" : ""}"${
-        current ? ' aria-current="step"' : ""
+      const isCurrent = step.id === current?.id;
+      return `<li class="backlog-wizard-step${isCurrent ? " is-current" : ""}"${
+        isCurrent ? ' aria-current="step"' : ""
       }><button type="button" data-backlog-step="${escapeHtml(step.id)}">${escapeHtml(
         step.label
       )}</button></li>`;
     })
     .join("")}</ol>`;
+  const compact = `<div class="backlog-stepper-compact" role="group" aria-label="Current migration step">
+    <button type="button" class="ghost backlog-stepper-nav" data-backlog-step-nav="prev"${
+      prev ? ` data-backlog-step="${escapeHtml(prev.id)}" aria-label="Previous step: ${escapeHtml(prev.label)}"` : " disabled aria-label=\"Previous step\""
+    }>‹</button>
+    <p class="backlog-stepper-current">
+      <span class="backlog-stepper-index">${escapeHtml(index + 1)}/${escapeHtml(steps.length)}</span>
+      <span class="backlog-stepper-label">${escapeHtml(current?.label || "Overview")}</span>
+    </p>
+    <button type="button" class="ghost backlog-stepper-nav" data-backlog-step-nav="next"${
+      next ? ` data-backlog-step="${escapeHtml(next.id)}" aria-label="Next step: ${escapeHtml(next.label)}"` : " disabled aria-label=\"Next step\""
+    }>›</button>
+  </div>
+  <details class="backlog-stepper-menu">
+    <summary>All steps</summary>
+    ${list.replace('class="backlog-wizard backlog-wizard-full"', 'class="backlog-wizard backlog-wizard-menu"')}
+  </details>`;
+  return `<nav class="backlog-stepper" aria-label="Migration steps">${compact}${list}</nav>`;
 }
 
 export function renderOverviewCards(counts) {
@@ -425,7 +453,7 @@ export function renderComparison(issue, destination) {
   </div>`;
 }
 
-export function renderPreviewSummary(preview, phase = "local") {
+export function renderPreviewSummary(preview, phase = "local", { collapseAfter = 6 } = {}) {
   if (!preview) return renderEmptyState("no_items");
   const items = preview.items || [];
   const creates = items.filter((row) => row.create).length;
@@ -440,17 +468,27 @@ export function renderPreviewSummary(preview, phase = "local") {
       : `Creates ${creates} thread${creates === 1 ? "" : "s"}, updates ${updates} existing destination${
           updates === 1 ? "" : "s"
         }. No forge writes in this step.`;
+  const listItems = items
+    .map(
+      (row) =>
+        `<li>#${escapeHtml(row.number)} → ${escapeHtml(
+          row.disposition || row.writes?.join(", ") || "item"
+        )}</li>`
+    )
+    .join("");
+  const list =
+    items.length > collapseAfter
+      ? `<details class="backlog-preview-list">
+          <summary>${escapeHtml(items.length)} issues in this confirmation</summary>
+          <ul>${listItems}</ul>
+        </details>`
+      : items.length
+        ? `<ul class="backlog-preview-list">${listItems}</ul>`
+        : "";
   return `<div class="backlog-preview">
     <p>${escapeHtml(calmCopy(body))}</p>
     <p class="hint">Approval hash <code>${escapeHtml(preview.approval_hash || "")}</code></p>
-    <ul>${items
-      .map(
-        (row) =>
-          `<li>#${escapeHtml(row.number)} → ${escapeHtml(
-            row.disposition || row.writes?.join(", ") || "item"
-          )}</li>`
-      )
-      .join("")}</ul>
+    ${list}
   </div>`;
 }
 
