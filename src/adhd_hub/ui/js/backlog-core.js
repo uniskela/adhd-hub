@@ -550,137 +550,270 @@ export function renderSourcesPanel(sources) {
   return `<ul class="backlog-sources">${primary}${links}</ul>`;
 }
 
-export function approvalPayload(phase, preview, operatorKey) {
-  const hash = preview?.approval_hash;
-  if (!hash) return null;
-  if (phase === "remote") {
-    return {
-      headers: { "X-Hub-Backlog-Approval": operatorKey },
-      body: {
-        confirm_remote_changes: true,
-        approval_hash: hash,
-        expected_close_count: preview.expected_close_count ?? 0,
-        expected_comment_count: preview.expected_comment_count ?? 0,
-        expected_reopen_count: preview.expected_reopen_count ?? 0,
-      },
-    };
-  }
-  return {
-    headers: { "X-Hub-Backlog-Approval": operatorKey },
-    body: {
-      confirm_backlog_plan: true,
-      approval_hash: hash,
-    },
-  };
+// The v1 preview flattens the same manifest the journal stores in payload.manifest.
+const SHA256 = /^[a-f0-9]{64}$/;
+const id = (value) => typeof value === "string" && value.length > 0 && value.length <= 64 &&
+  !/[\s/\\%\u0000-\u001f]/.test(value) && value !== "." && value !== "..";
+const text = (value) => typeof value === "string";
+const nonblank = (value) => text(value) && value.trim().length > 0;
+const bool = (value) => typeof value === "boolean";
+const uint = (value) => Number.isSafeInteger(value) && value >= 0 && !Object.is(value, -0);
+const positiveInt = (value) => uint(value) && value > 0;
+const hash = (value) => text(value) && value.length === 64 && SHA256.test(value);
+const forgeId = (value) => text(value) && value.length <= 128 && /^[ -~]+$/.test(value) &&
+  value.trim() === value;
+const count = (value) => uint(value) && value <= 25;
+const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const nullable = (check) => (value) => value === null || check(value);
+const list = (check, max = Infinity) => (value) =>
+  Array.isArray(value) && value.length <= max && value.every(check);
+const shortText = (max, min = 0) => (value) =>
+  text(value) && Array.from(value).length >= min && Array.from(value).length <= max;
+
+function matchesShape(value, required, optional = {}) {
+  return record(value) &&
+    Object.entries(required).every(([key, check]) => Object.hasOwn(value, key) && check(value[key])) &&
+    Object.keys(value).every((key) =>
+      Object.hasOwn(required, key) || (Object.hasOwn(optional, key) && optional[key](value[key])));
 }
 
-/**
- * Immutable confirmation snapshot — UI must approve the reviewed preview, not
- * values recomputed later from mutable session state. Backend remains authoritative.
- */
-export function createConfirmationSnapshot({
-  projectSlug,
-  planId,
-  planVersion,
-  phase,
-  preview,
-}) {
-  const hash = preview?.approval_hash;
-  if (!projectSlug || !planId || planVersion == null || !phase || !hash) return null;
-  const items = Object.freeze(
-    (preview.items || []).map((row) =>
-      Object.freeze({
-        number: row.number,
-        create: Boolean(row.create),
-        disposition: row.disposition || null,
-        writes: Object.freeze([...(row.writes || [])]),
-      })
-    )
-  );
-  return Object.freeze({
-    projectSlug: String(projectSlug),
-    planId: String(planId),
-    planVersion,
-    phase: String(phase),
-    approvalHash: String(hash),
-    expectedCloseCount: preview.expected_close_count ?? 0,
-    expectedCommentCount: preview.expected_comment_count ?? 0,
-    expectedReopenCount: preview.expected_reopen_count ?? 0,
-    items,
-    summary: Object.freeze({
-      itemCount: items.length,
-      creates: items.filter((row) => row.create).length,
-      updates: items.filter((row) => !row.create).length,
-    }),
-  });
+const forgeSegment = (value) => nonblank(value) && !/[^a-z0-9_.-]/.test(value) &&
+  value !== "." && value !== "..";
+function forgeHost(value) {
+  if (!text(value)) return false;
+  const named = /^[a-z0-9_](?:[a-z0-9._-]*[a-z0-9_])?(?::([1-9][0-9]{0,4}))?$/.exec(value);
+  if (named) return named[0] === value && (!named[1] || Number(named[1]) <= 65535);
+  if (!/^[0-9a-f:.]+$/.test(value) || value.split(":").length < 3) return false;
+  try {
+    return Boolean(new URL(`https://[${value}]`).hostname);
+  } catch {
+    return false;
+  }
+}
+const repositoryFields = {
+  provider: (value) => value === "github" || value === "gitea",
+  host: forgeHost,
+  owner: forgeSegment,
+  repo: forgeSegment,
+};
+const repository = (value) => matchesShape(value, repositoryFields) &&
+  (value.provider !== "github" || value.host === "github.com");
+const issueIdentityFields = { ...repositoryFields, number: positiveInt };
+const baseManifest = {
+  plan_id: id,
+  version: positiveInt,
+  project_slug: nonblank,
+  scan_id: id,
+  policy_hash: hash,
+  plan_token: hash,
+  repository,
+  repository_id: forgeId,
+};
+const protectionFlags = [
+  "external_author", "external_participants", "linked_pull_request", "pinned", "milestone",
+  "assigned_other", "security", "public_bug", "feature_request", "release", "canonical_tracker",
+  "recently_active", "locked", "protected_label", "protected_issue", "source_conflict", "incomplete_read",
+];
+const flags = list((value) => protectionFlags.includes(value));
+const localItem = {
+  number: positiveInt,
+  identity: (value) => matchesShape(value, issueIdentityFields),
+  revision: hash,
+  body_hash: hash,
+  comment_count: uint,
+  linked_thread_id: nullable(id),
+  disposition: (value) => DISPOSITIONS.includes(value) && value !== "skip",
+  thread_id: id,
+  create: bool,
+  root: positiveInt,
+  fingerprint: nullable(hash),
+  flags,
+  override: nullable(shortText(300, 1)),
+  fields: (value) => matchesShape(value, {
+    title: nullable(shortText(120, 1)),
+    goal: nullable(shortText(300)),
+    focus: nullable(shortText(300)),
+    next_steps: list(shortText(200), 3),
+    blocked_reason: nullable(shortText(300)),
+    resume_step: nullable(shortText(300)),
+    labels: list(shortText(160), 5),
+    workstream: nullable(shortText(160)),
+  }),
+};
+const remoteItem = {
+  number: positiveInt,
+  identity: localItem.identity,
+  local_operation_id: id,
+  baseline: hash,
+  label: nonblank,
+  close_reason: (value) => value === "not_planned" || value === null,
+  supersedes: nullable(id),
+  writes: list((value) => ["label", "comment", "close"].includes(value), 3),
+  comment: nullable(nonblank),
+  label_id: positiveInt,
+};
+const remoteRefresh = {
+  refresh: (value) => matchesShape(value, {
+    snapshot_id: hash,
+    revision: hash,
+    title: text,
+    body_hash: hash,
+    comment_count: uint,
+    url: nonblank,
+    protection_flags: flags,
+  }),
+};
+const localManifest = {
+  ...baseManifest,
+  phase: (value) => value === "local",
+  items: list((value) => matchesShape(value, localItem)),
+};
+const remoteManifest = {
+  ...baseManifest,
+  phase: (value) => value === "remote",
+  actor: (value) => matchesShape(value, { id: forgeId, login: nonblank }),
+  require_backup: bool,
+  refresh_reason: nullable(shortText(300, 1)),
+  expected_close_count: count,
+  expected_comment_count: count,
+  expected_reopen_count: count,
+  items: list((value) => matchesShape(value, remoteItem, remoteRefresh), 25),
+};
+const remotePolicy = { remote_policy_revision: nullable(id), remote_policy_hash: hash };
+
+function validManifest(manifest) {
+  const remote = manifest?.phase === "remote";
+  if (!(remote ? matchesShape(manifest, remoteManifest, remotePolicy)
+    : matchesShape(manifest, localManifest)) || !manifest.items.length) return false;
+
+  const items = new Map(manifest.items.map((item) => [item.number, item]));
+  if (items.size !== manifest.items.length || manifest.items.some(({ number, identity }) =>
+    number !== identity.number ||
+    Object.keys(repositoryFields).some((key) => identity[key] !== manifest.repository[key]))) return false;
+
+  if (!remote) {
+    return manifest.items.every((item) => {
+      const root = items.get(item.root);
+      return root?.root === item.root && root.thread_id === item.thread_id &&
+        (!item.create || (item.number === item.root && item.fingerprint === null));
+    });
+  }
+  return Object.hasOwn(manifest, "remote_policy_revision") === Object.hasOwn(manifest, "remote_policy_hash") &&
+    (manifest.refresh_reason === null || items.size === 1) &&
+    manifest.expected_close_count === items.size &&
+    manifest.expected_comment_count === manifest.items.filter((item) => item.comment !== null).length &&
+    manifest.expected_reopen_count === 0 &&
+    manifest.items.every((item) =>
+      new Set(item.writes).size === item.writes.length && item.writes.includes("close") &&
+      item.writes.includes("comment") === (item.comment !== null) &&
+      item.close_reason === (manifest.repository.provider === "github" ? "not_planned" : null) &&
+      Object.hasOwn(item, "refresh") === (manifest.refresh_reason !== null));
+}
+
+// scanner.digest sorts object keys, emits ASCII, and preserves JSON array order.
+function canonicalManifest(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalManifest).join(",")}]`;
+  if (record(value)) {
+    const pairs = Object.keys(value).sort().map((key) =>
+      `${canonicalManifest(key)}:${canonicalManifest(value[key])}`);
+    return `{${pairs.join(",")}}`;
+  }
+  return JSON.stringify(value).replace(/[\u007f-\uffff]/g, (char) =>
+    `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+// FIPS 180-4 SHA-256 for the ASCII manifest. The Hub also serves private HTTP clients
+// where SubtleCrypto is unavailable.
+const SHA256_ROUND = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+const rotate = (word, bits) => (word >>> bits) | (word << (32 - bits));
+
+function sha256(ascii) {
+  const bytes = new Uint8Array(Math.ceil((ascii.length + 9) / 64) * 64);
+  new TextEncoder().encodeInto(ascii, bytes);
+  bytes[ascii.length] = 0x80;
+  const view = new DataView(bytes.buffer);
+  view.setBigUint64(bytes.length - 8, BigInt(ascii.length) * 8n);
+  const state = new Uint32Array([
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+  ]);
+  const words = new Uint32Array(64);
+  for (let offset = 0; offset < bytes.length; offset += 64) {
+    for (let i = 0; i < 16; i += 1) words[i] = view.getUint32(offset + i * 4);
+    for (let i = 16; i < 64; i += 1) {
+      const x = words[i - 15], y = words[i - 2];
+      const small0 = rotate(x, 7) ^ rotate(x, 18) ^ (x >>> 3);
+      const small1 = rotate(y, 17) ^ rotate(y, 19) ^ (y >>> 10);
+      words[i] = words[i - 16] + small0 + words[i - 7] + small1;
+    }
+    let [a, b, c, d, e, f, g, h] = state;
+    for (let i = 0; i < 64; i += 1) {
+      const big0 = rotate(a, 2) ^ rotate(a, 13) ^ rotate(a, 22);
+      const big1 = rotate(e, 6) ^ rotate(e, 11) ^ rotate(e, 25);
+      const choice = (e & f) ^ (~e & g);
+      const majority = (a & b) ^ (a & c) ^ (b & c);
+      const first = (h + big1 + choice + SHA256_ROUND[i] + words[i]) >>> 0;
+      const second = (big0 + majority) >>> 0;
+      h = g; g = f; f = e; e = (d + first) >>> 0;
+      d = c; c = b; b = a; a = (first + second) >>> 0;
+    }
+    [a, b, c, d, e, f, g, h].forEach((word, index) => { state[index] += word; });
+  }
+  return Array.from(state, (word) => word.toString(16).padStart(8, "0")).join("");
+}
+
+function freezeJson(value) {
+  if (value !== null && typeof value === "object") {
+    Object.values(value).forEach(freezeJson);
+    Object.freeze(value);
+  }
+  return value;
 }
 
 export function confirmationMatchesContext(snapshot, ctx = {}) {
   if (!snapshot) return false;
-  return (
-    snapshot.projectSlug === ctx.projectSlug &&
-    snapshot.planId === ctx.planId &&
-    snapshot.planVersion === ctx.planVersion &&
-    snapshot.phase === ctx.phase
-  );
+  const manifest = snapshot.manifest;
+  return manifest.project_slug === ctx.projectSlug && manifest.plan_id === ctx.planId &&
+    manifest.version === ctx.planVersion && manifest.phase === ctx.phase &&
+    manifest.scan_id === ctx.scanId && manifest.policy_hash === ctx.policyHash &&
+    manifest.refresh_reason === ctx.refreshReason;
 }
 
-/**
- * Preview/submit payloads must carry the API contract identity fields.
- * Missing or mismatched identity fails closed — never filled from client state.
- */
-export function previewIdentityMatches(preview, ctx = {}) {
-  if (!preview || typeof preview !== "object") return false;
-  if (!preview.approval_hash) return false;
-  if (preview.phase !== ctx.phase) return false;
-  if (preview.plan_id !== ctx.planId) return false;
-  if (preview.project_slug !== ctx.projectSlug) return false;
-  if (preview.version !== ctx.planVersion) return false;
-  return true;
+export function createConfirmationSnapshot({ preview, issueNumbers, ...context }) {
+  if (!record(preview)) return null;
+  const { schema_version, approval_hash, ...manifest } = preview;
+  if (schema_version !== 1 || !hash(approval_hash) || !validManifest(manifest) ||
+    !confirmationMatchesContext({ manifest }, context)) return null;
+  if (issueNumbers && (new Set(issueNumbers).size !== manifest.items.length ||
+    !manifest.items.every(({ number }) => issueNumbers.includes(number)))) return null;
+
+  const canonical = canonicalManifest(manifest);
+  if (sha256(canonical) !== approval_hash) return null;
+  return Object.freeze({
+    approvalHash: approval_hash,
+    manifest: freezeJson(JSON.parse(canonical)),
+    canonical,
+  });
 }
 
-function sortedIssueNumbers(items) {
-  return (items || [])
-    .map((row) => row.number)
-    .filter((n) => n != null)
-    .map(Number)
-    .sort((a, b) => a - b);
-}
-
-/**
- * Submitted pending-action payload must match the operator-reviewed snapshot.
- */
 export function submittedActionMatchesSnapshot(action, snapshot) {
-  if (!snapshot || !action?.payload) return false;
-  const payload = action.payload;
-  const manifest = payload.manifest;
-  if (!manifest || typeof manifest !== "object") return false;
-  if (payload.approval_hash !== snapshot.approvalHash) return false;
-  if (manifest.plan_id !== snapshot.planId) return false;
-  if (manifest.project_slug !== snapshot.projectSlug) return false;
-  if (manifest.version !== snapshot.planVersion) return false;
-  if (manifest.phase !== snapshot.phase) return false;
-  if ((manifest.expected_close_count ?? 0) !== snapshot.expectedCloseCount) return false;
-  if ((manifest.expected_comment_count ?? 0) !== snapshot.expectedCommentCount) return false;
-  if ((manifest.expected_reopen_count ?? 0) !== snapshot.expectedReopenCount) return false;
-  const left = sortedIssueNumbers(manifest.items);
-  const right = sortedIssueNumbers(snapshot.items);
-  if (left.length !== right.length) return false;
-  for (let i = 0; i < left.length; i += 1) {
-    if (left[i] !== right[i]) return false;
-  }
-  return true;
+  if (!snapshot || !id(action?.id) || action.status !== "pending") return false;
+  const { approval_hash, manifest } = action.payload || {};
+  const kind = snapshot.manifest.phase === "remote" ? "backlog_remote_reconcile" : "backlog_plan_apply";
+  return action.kind === kind && approval_hash === snapshot.approvalHash &&
+    validManifest(manifest) && canonicalManifest(manifest) === snapshot.canonical;
 }
 
 export function previewFromConfirmation(snapshot) {
-  if (!snapshot) return null;
-  return {
-    approval_hash: snapshot.approvalHash,
-    expected_close_count: snapshot.expectedCloseCount,
-    expected_comment_count: snapshot.expectedCommentCount,
-    expected_reopen_count: snapshot.expectedReopenCount,
-    items: snapshot.items.map((row) => ({ ...row, writes: [...row.writes] })),
-  };
+  return snapshot && { ...snapshot.manifest, approval_hash: snapshot.approvalHash };
 }
 
 export function isTerminalJobStatus(status) {

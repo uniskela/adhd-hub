@@ -1,0 +1,336 @@
+{
+  "github": {
+    "local": {
+      "approval_hash": "bb6797dbb4ddd8314ab99752f360d11edf6033ef81a743e4b4e63664ffcfa9cc",
+      "items": [
+        {
+          "body_hash": "cee2a677152508df2ca520391ee9ed7979b0c96792a93b0dd0450a1da85111a1",
+          "comment_count": 1,
+          "create": true,
+          "disposition": "migrate",
+          "fields": {
+            "blocked_reason": null,
+            "focus": null,
+            "goal": "Ship checkpoint",
+            "labels": [],
+            "next_steps": [
+              "Validate independently"
+            ],
+            "resume_step": null,
+            "title": "Operator-approved title",
+            "workstream": null
+          },
+          "fingerprint": null,
+          "flags": [],
+          "identity": {
+            "host": "github.com",
+            "number": 7,
+            "owner": "demo",
+            "provider": "github",
+            "repo": "board"
+          },
+          "linked_thread_id": null,
+          "number": 7,
+          "override": null,
+          "revision": "9c2ecea59e10b8da3fcce9d56133d50e59944249009495e068547d28ed004e60",
+          "root": 7,
+          "thread_id": "a783d298febc33fc"
+        }
+      ],
+      "phase": "local",
+      "plan_id": "49bf83cf527342b899f76c469887a22d",
+      "plan_token": "8b86515c22031a7495fb49b6994867a203a7fd215ab3dc51019491fa0f90c116",
+      "policy_hash": "f5f44b7655471affdf2897e2824817eab76119ec9f2e0b5a00d89f2c5255bdf5",
+      "project_slug": "demo",
+      "repository": {
+        "host": "github.com",
+        "owner": "demo",
+        "provider": "github",
+        "repo": "board"
+      },
+      "repository_id": "123",
+      "scan_id": "65b16441f4104e1da49c7055012a2547",
+      "schema_version": 1,
+      "version": 2
+    },
+    "remote": {
+      "actor": {
+        "id": "1234",
+        "login": "forge-operator"
+      },
+      "approval_hash": "e2e6c48779770ffcf407f179f6ad698963c7909f63a75e6527673d52b7d256e8",
+      "expected_close_count": 1,
+      "expected_comment_count": 1,
+      "expected_reopen_count": 0,
+      "items": [
+        {
+          "baseline": "1821ecad00e0632b6b9f7aedb014c792673c65fd8bdccf96a0f544993eb2f154",
+          "close_reason": "not_planned",
+          "comment": "Moved to the maintainer's private ADHD Progress Hub for internal tracking. Closed as not planned here; this is not a completion signal. The original issue and comments are unchanged.\n\n<!-- adhd-hub:fbm:38043f06fd049732af4c4964c8b0fb4d9b2fabae46771bcc4aa93098fd2df265 -->",
+          "identity": {
+            "host": "github.com",
+            "number": 7,
+            "owner": "demo",
+            "provider": "github",
+            "repo": "board"
+          },
+          "label": "adhd-hub-migrated",
+          "label_id": 71,
+          "local_operation_id": "148805175b7443ec8d1ef74207328e5a",
+          "number": 7,
+          "supersedes": null,
+          "writes": [
+            "label",
+            "comment",
+            "close"
+          ]
+        }
+      ],
+      "phase": "remote",
+      "plan_id": "d99114c18af044d3bbe2eaaee23815e7",
+      "plan_token": "d2171d57a6680bcdc6c970c72e3b834032ef67e1405ce735110e510a281597b7",
+      "policy_hash": "f5f44b7655471affdf2897e2824817eab76119ec9f2e0b5a00d89f2c5255bdf5",
+      "project_slug": "demo",
+      "refresh_reason": null,
+      "repository": {
+        "host": "github.com",
+        "owner": "demo",
+        "provider": "github",
+        "repo": "board"
+      },
+      "repository_id": "123",
+      "require_backup": false,
+      "scan_id": "dfeb5ccc00e44661bae4e36293c354eb",
+      "schema_version": 1,
+      "version": 2
+    },
+    "remote_refresh": {
+      "actor": {
+        "id": "1234",
+        "login": "forge-operator"
+      },
+      "approval_hash": "de21749ca10c7eb095625e262551bdbe46663d0da88e5b6b6fdc89f4a13cb2a5",
+      "expected_close_count": 1,
+      "expected_comment_count": 0,
+      "expected_reopen_count": 0,
+      "items": [
+        {
+          "baseline": "1821ecad00e0632b6b9f7aedb014c792673c65fd8bdccf96a0f544993eb2f154",
+          "close_reason": "not_planned",
+          "comment": null,
+          "identity": {
+            "host": "github.com",
+            "number": 7,
+            "owner": "demo",
+            "provider": "github",
+            "repo": "board"
+          },
+          "label": "adhd-hub-migrated",
+          "label_id": 71,
+          "local_operation_id": "945cac7c9f63465dbeb5cb9cc0459538",
+          "number": 7,
+          "refresh": {
+            "body_hash": "cee2a677152508df2ca520391ee9ed7979b0c96792a93b0dd0450a1da85111a1",
+            "comment_count": 1,
+            "protection_flags": [],
+            "revision": "9c2ecea59e10b8da3fcce9d56133d50e59944249009495e068547d28ed004e60",
+            "snapshot_id": "1821ecad00e0632b6b9f7aedb014c792673c65fd8bdccf96a0f544993eb2f154",
+            "title": "[ADHD] Check deployment",
+            "url": "https://github.com/demo/board/issues/7"
+          },
+          "supersedes": null,
+          "writes": [
+            "label",
+            "close"
+          ]
+        }
+      ],
+      "phase": "remote",
+      "plan_id": "28ce31b4fbd54e1486dc763cada6df3d",
+      "plan_token": "6686b6bc6156a3ba5317b97ab757d3ff7cba5e33d7bbc02fce70ace18520fefb",
+      "policy_hash": "f5f44b7655471affdf2897e2824817eab76119ec9f2e0b5a00d89f2c5255bdf5",
+      "project_slug": "demo",
+      "refresh_reason": "Review the updated source",
+      "remote_policy_hash": "a81f076824618e7408dc661860ab782b8a26afe46afddd7f863fbe5ac34ed588",
+      "remote_policy_revision": "00bdb5c4b7be4f97a06ed277e4bc8907",
+      "repository": {
+        "host": "github.com",
+        "owner": "demo",
+        "provider": "github",
+        "repo": "board"
+      },
+      "repository_id": "123",
+      "require_backup": false,
+      "scan_id": "5e17f94636404ceca4d832a2f145f9ae",
+      "schema_version": 1,
+      "version": 2
+    }
+  },
+  "gitea": {
+    "local": {
+      "approval_hash": "c8683a509e030cf7e14f3232acef7d66da665771feaee24841ecd13b5b7c9f1d",
+      "items": [
+        {
+          "body_hash": "cee2a677152508df2ca520391ee9ed7979b0c96792a93b0dd0450a1da85111a1",
+          "comment_count": 1,
+          "create": true,
+          "disposition": "migrate",
+          "fields": {
+            "blocked_reason": null,
+            "focus": null,
+            "goal": "Ship checkpoint",
+            "labels": [],
+            "next_steps": [
+              "Validate independently"
+            ],
+            "resume_step": null,
+            "title": "Operator-approved title",
+            "workstream": null
+          },
+          "fingerprint": null,
+          "flags": [],
+          "identity": {
+            "host": "git.test",
+            "number": 7,
+            "owner": "demo",
+            "provider": "gitea",
+            "repo": "board"
+          },
+          "linked_thread_id": null,
+          "number": 7,
+          "override": null,
+          "revision": "54b2756dbffd3eff7646c20daef5fb0713ba38bd665157b9b0d7fb340d3e8421",
+          "root": 7,
+          "thread_id": "933e4f46858951a4"
+        }
+      ],
+      "phase": "local",
+      "plan_id": "7fdc89bbe30b44c7be1e045d756e470a",
+      "plan_token": "9d0bdae52395203b4ac8b11f052a320ea8f1dc1e110f0cab390e76c4e3966b3a",
+      "policy_hash": "3db9829642c0e2ddd769aa23c96d1dfcd009b90368d3c436dfdd26a9689ca005",
+      "project_slug": "demo",
+      "repository": {
+        "host": "git.test",
+        "owner": "demo",
+        "provider": "gitea",
+        "repo": "board"
+      },
+      "repository_id": "123",
+      "scan_id": "194a7d7c3a4d4481b4e2ded26b9512b6",
+      "schema_version": 1,
+      "version": 2
+    },
+    "remote": {
+      "actor": {
+        "id": "1234",
+        "login": "forge-operator"
+      },
+      "approval_hash": "3cce7b7e6fabd1d125efce65693754969816f6aef478170e8ecf8e4dd5bc474a",
+      "expected_close_count": 1,
+      "expected_comment_count": 1,
+      "expected_reopen_count": 0,
+      "items": [
+        {
+          "baseline": "9f87023c88a766174c4c858b20451d18ecfe0aa09a960156a0ea59c7d25dc7ad",
+          "close_reason": null,
+          "comment": "Moved to the maintainer's private ADHD Progress Hub for internal tracking. Closed as not planned here; this is not a completion signal. The original issue and comments are unchanged.\n\n<!-- adhd-hub:fbm:e533afd2e722a0df3f9ce59f8c121d3eff429efc94a9707fdc7286546b347d72 -->",
+          "identity": {
+            "host": "git.test",
+            "number": 7,
+            "owner": "demo",
+            "provider": "gitea",
+            "repo": "board"
+          },
+          "label": "adhd-hub-migrated",
+          "label_id": 71,
+          "local_operation_id": "5a72b726492643b29be0ecf230f3e3a9",
+          "number": 7,
+          "supersedes": null,
+          "writes": [
+            "label",
+            "comment",
+            "close"
+          ]
+        }
+      ],
+      "phase": "remote",
+      "plan_id": "b5c692b7bd654081bf857d8c5ed0976c",
+      "plan_token": "d032c4574797023ca880d43ef362d3ea822437ec30f4e95738efc0afc84c546d",
+      "policy_hash": "3db9829642c0e2ddd769aa23c96d1dfcd009b90368d3c436dfdd26a9689ca005",
+      "project_slug": "demo",
+      "refresh_reason": null,
+      "repository": {
+        "host": "git.test",
+        "owner": "demo",
+        "provider": "gitea",
+        "repo": "board"
+      },
+      "repository_id": "123",
+      "require_backup": false,
+      "scan_id": "b690f68d0e68435ba90b072990540b4c",
+      "schema_version": 1,
+      "version": 2
+    },
+    "remote_refresh": {
+      "actor": {
+        "id": "1234",
+        "login": "forge-operator"
+      },
+      "approval_hash": "55f6fc8c180f748c0db9eccb66bbad95bb94e9e1f1faf0d52ae16ac03dd0261a",
+      "expected_close_count": 1,
+      "expected_comment_count": 0,
+      "expected_reopen_count": 0,
+      "items": [
+        {
+          "baseline": "9f87023c88a766174c4c858b20451d18ecfe0aa09a960156a0ea59c7d25dc7ad",
+          "close_reason": null,
+          "comment": null,
+          "identity": {
+            "host": "git.test",
+            "number": 7,
+            "owner": "demo",
+            "provider": "gitea",
+            "repo": "board"
+          },
+          "label": "adhd-hub-migrated",
+          "label_id": 71,
+          "local_operation_id": "e2dde22c28e844189eb483bb54db876e",
+          "number": 7,
+          "refresh": {
+            "body_hash": "cee2a677152508df2ca520391ee9ed7979b0c96792a93b0dd0450a1da85111a1",
+            "comment_count": 1,
+            "protection_flags": [],
+            "revision": "54b2756dbffd3eff7646c20daef5fb0713ba38bd665157b9b0d7fb340d3e8421",
+            "snapshot_id": "9f87023c88a766174c4c858b20451d18ecfe0aa09a960156a0ea59c7d25dc7ad",
+            "title": "[ADHD] Check deployment",
+            "url": "https://git.test/demo/board/issues/7"
+          },
+          "supersedes": null,
+          "writes": [
+            "label",
+            "close"
+          ]
+        }
+      ],
+      "phase": "remote",
+      "plan_id": "5abcc51148b644b98fb8bfa89e4d3db4",
+      "plan_token": "9fee72fd7c84552a4a89b5d1a569b0bad8050e3ad72b049d9eae0bd138b7effb",
+      "policy_hash": "3db9829642c0e2ddd769aa23c96d1dfcd009b90368d3c436dfdd26a9689ca005",
+      "project_slug": "demo",
+      "refresh_reason": "Review the updated source",
+      "remote_policy_hash": "7d0f25587934076732775c0be93408419e4f9f712e6d2f3c6bfddab6511218c5",
+      "remote_policy_revision": "b1dc0118a707409b94743d7a23fb4e13",
+      "repository": {
+        "host": "git.test",
+        "owner": "demo",
+        "provider": "gitea",
+        "repo": "board"
+      },
+      "repository_id": "123",
+      "require_backup": false,
+      "scan_id": "e68b6ce2014043f9b308eabd21f1aec0",
+      "schema_version": 1,
+      "version": 2
+    }
+  }
+}

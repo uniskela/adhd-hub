@@ -14,12 +14,46 @@ import subprocess
 import sys
 import tempfile
 import time
+from copy import deepcopy
 from pathlib import Path
 from urllib.request import urlopen
 
 from playwright.sync_api import expect, sync_playwright
 
+from adhd_hub.backlog.scanner import digest
+
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def approval_fixture(phase, plan_id, project_slug, version, numbers, provider="github"):
+    fixtures = json.loads((ROOT / "tests/fixtures/backlog/approval-manifests-v1.json").read_text())
+    template = fixtures[provider][phase]
+    manifest = {key: value for key, value in template.items() if key not in {"schema_version", "approval_hash"}}
+    manifest.update(plan_id=plan_id, project_slug=project_slug, version=version)
+    row = manifest["items"][0]
+    manifest["items"] = []
+    for number in numbers:
+        item = deepcopy(row)
+        item.update(number=number, identity=row["identity"] | {"number": number})
+        if phase == "local":
+            item.update(root=number, thread_id=f"thread-{number}")
+        manifest["items"].append(item)
+    if phase == "remote":
+        manifest.update(expected_close_count=len(numbers), expected_comment_count=len(numbers))
+    return manifest
+
+
+def pending_fixture(manifest, action_id="synthetic-action", approval_hash=None):
+    phase = manifest["phase"]
+    return {
+        "pending": True,
+        "action": {
+            "id": action_id,
+            "kind": "backlog_plan_apply" if phase == "local" else "backlog_remote_reconcile",
+            "status": "pending",
+            "payload": {"manifest": manifest, "approval_hash": approval_hash or digest(manifest)},
+        },
+    }
 
 
 def main() -> int:
@@ -117,37 +151,19 @@ def main() -> int:
                         "plan_id": "demo-plan",
                         "project_slug": "fixture-project",
                         "version": record["revision"],
+                        "scan_id": get_manifest("local")["scan_id"],
+                        "policy_hash": get_manifest("local")["policy_hash"],
                         "state": record["state"],
                         "items": rows,
                     }
 
                 def get_manifest(phase):
-                    return {
-                        "phase": phase,
-                        "plan_id": "demo-plan",
-                        "project_slug": "fixture-project",
-                        "version": record["revision"],
-                        "expected_close_count": 1 if phase == "remote" else 0,
-                        "expected_comment_count": 1 if phase == "remote" else 0,
-                        "expected_reopen_count": 0,
-                        "items": [
-                            {"number": n, "create": True, "disposition": "migrate"}
-                            for n in range(1, 9)
-                        ],
-                    }
+                    return approval_fixture(
+                        phase, "demo-plan", "fixture-project", record["revision"], range(1, 9)
+                    )
 
                 def reply_submit(route, phase):
-                    route.fulfill(
-                        json={
-                            "action": {
-                                "id": "synthetic-action",
-                                "payload": {
-                                    "manifest": get_manifest(phase),
-                                    "approval_hash": str(record["revision"]) * 64,
-                                },
-                            }
-                        }
-                    )
+                    route.fulfill(json=pending_fixture(get_manifest(phase)))
 
                 def wire(route):
                     request = route.request
@@ -192,10 +208,8 @@ def main() -> int:
                             return
 
                         def fulfill_preview():
-                            route.fulfill(
-                                json=get_manifest(phase)
-                                | {"approval_hash": str(record["revision"]) * 64}
-                            )
+                            manifest = get_manifest(phase)
+                            route.fulfill(json=manifest | {"schema_version": 1, "approval_hash": digest(manifest)})
 
                         delay = record["preview_delay_ms"]
                         if delay:
@@ -249,7 +263,7 @@ def main() -> int:
                 page.locator("#btn-backlog-plan").click()
                 expect(page.locator('[data-backlog-panel="plan"]')).to_be_visible()
                 page.locator("#btn-backlog-preview-local").click()
-                expect(page.locator("#backlog-confirm-body")).to_contain_text("11111111")
+                expect(page.locator("#backlog-confirm-body code")).to_have_text(digest(get_manifest("local")))
                 expect(page.locator("#btn-backlog-approve-local")).to_be_enabled()
 
                 # Focus after next step
@@ -289,7 +303,7 @@ def main() -> int:
                     json.dumps(
                         {
                             "approve_enabled": page.locator("#btn-backlog-approve-local").is_enabled(),
-                            "hash_visible": "11111111" in page.locator("#backlog-confirm-body").inner_text(),
+                            "hash_visible": page.locator("#backlog-confirm-body code").count() > 0,
                         }
                     ),
                     flush=True,
@@ -306,7 +320,7 @@ def main() -> int:
                 choose("confirm")
                 stale = {
                     "label": page.locator("#backlog-project-label").inner_text(),
-                    "old_hash_visible": "11111111" in page.locator("#backlog-confirm-body").inner_text(),
+                    "old_hash_visible": page.locator("#backlog-confirm-body code").count() > 0,
                     "approve_enabled": page.locator("#btn-backlog-approve-local").is_enabled(),
                 }
                 print("STALE_PROJECT", json.dumps(stale), flush=True)
@@ -361,7 +375,7 @@ def main() -> int:
                 choose("closure")
                 remote = {
                     "approve_enabled": page.locator("#btn-backlog-approve-remote").is_enabled(),
-                    "renders_old_hash": "11111111" in page.locator("#backlog-closure-body").inner_text(),
+                    "renders_old_hash": page.locator("#backlog-closure-body code").count() > 0,
                 }
                 print("FAILED_REMOTE_PREVIEW", json.dumps(remote), flush=True)
                 assert not remote["approve_enabled"]

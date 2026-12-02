@@ -8,7 +8,6 @@ import { fileURLToPath } from "node:url";
 import {
   RECOVERY_LABELS,
   WIZARD_STEPS,
-  approvalPayload,
   aiUncertaintyLabel,
   calmCopy,
   defaultBulkSelection,
@@ -301,23 +300,6 @@ assert(calmCopy("This is urgent").includes("noted"), "calmCopy softens alarm wor
 assert(parseDestinationValue("new").kind === "new_thread", "destination new");
 assert(parseDestinationValue("existing:abc").thread_id === "abc", "destination existing");
 assert(parseDestinationValue("cluster:9").issue_number === 9, "destination cluster");
-
-const localApproval = approvalPayload("local", { approval_hash: "h1" }, "k".repeat(32));
-assert(localApproval.body.confirm_backlog_plan === true, "local approval body");
-assert(localApproval.headers["X-Hub-Backlog-Approval"].length === 32, "operator key header");
-const remoteApproval = approvalPayload(
-  "remote",
-  {
-    approval_hash: "h2",
-    expected_close_count: 1,
-    expected_comment_count: 2,
-    expected_reopen_count: 0,
-  },
-  "k".repeat(32)
-);
-assert(remoteApproval.body.confirm_remote_changes === true, "remote approval body");
-assert(remoteApproval.body.expected_close_count === 1, "remote counts from preview");
-assert(approvalPayload("local", {}, "key") === null, "missing hash refused");
 
 // Shell / asset contracts
 assert(html.includes('id="backlog-view"'), "backlog view markup");
