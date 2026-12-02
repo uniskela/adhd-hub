@@ -574,6 +574,97 @@ export function approvalPayload(phase, preview, operatorKey) {
   };
 }
 
+/**
+ * Immutable confirmation snapshot — UI must approve the reviewed preview, not
+ * values recomputed later from mutable session state. Backend remains authoritative.
+ */
+export function createConfirmationSnapshot({
+  projectSlug,
+  planId,
+  planVersion,
+  phase,
+  preview,
+}) {
+  const hash = preview?.approval_hash;
+  if (!projectSlug || !planId || planVersion == null || !phase || !hash) return null;
+  const items = Object.freeze(
+    (preview.items || []).map((row) =>
+      Object.freeze({
+        number: row.number,
+        create: Boolean(row.create),
+        disposition: row.disposition || null,
+        writes: Object.freeze([...(row.writes || [])]),
+      })
+    )
+  );
+  return Object.freeze({
+    projectSlug: String(projectSlug),
+    planId: String(planId),
+    planVersion,
+    phase: String(phase),
+    approvalHash: String(hash),
+    expectedCloseCount: preview.expected_close_count ?? 0,
+    expectedCommentCount: preview.expected_comment_count ?? 0,
+    expectedReopenCount: preview.expected_reopen_count ?? 0,
+    items,
+    summary: Object.freeze({
+      itemCount: items.length,
+      creates: items.filter((row) => row.create).length,
+      updates: items.filter((row) => !row.create).length,
+    }),
+  });
+}
+
+export function confirmationMatchesContext(snapshot, ctx = {}) {
+  if (!snapshot) return false;
+  return (
+    snapshot.projectSlug === ctx.projectSlug &&
+    snapshot.planId === ctx.planId &&
+    snapshot.planVersion === ctx.planVersion &&
+    snapshot.phase === ctx.phase
+  );
+}
+
+export function previewFromConfirmation(snapshot) {
+  if (!snapshot) return null;
+  return {
+    approval_hash: snapshot.approvalHash,
+    expected_close_count: snapshot.expectedCloseCount,
+    expected_comment_count: snapshot.expectedCommentCount,
+    expected_reopen_count: snapshot.expectedReopenCount,
+    items: snapshot.items.map((row) => ({ ...row, writes: [...row.writes] })),
+  };
+}
+
+export function isTerminalJobStatus(status) {
+  return status === "done" || status === "failed" || status === "cancelled";
+}
+
+export function aiJobFeedback(status) {
+  if (status === "done") {
+    return {
+      variant: "success",
+      message: "AI suggestions refreshed. They stay advisory until you accept them.",
+    };
+  }
+  if (status === "failed") {
+    return {
+      variant: "error",
+      message: "AI analysis failed. Deterministic recommendations are still available.",
+    };
+  }
+  if (status === "cancelled") {
+    return {
+      variant: "error",
+      message: "AI analysis was cancelled. Deterministic recommendations are still available.",
+    };
+  }
+  return {
+    variant: "pending",
+    message: "Analysing with AI…",
+  };
+}
+
 export function parseDestinationValue(value) {
   if (!value || value === "new") return { kind: "new_thread" };
   if (value.startsWith("existing:")) {

@@ -1,6 +1,6 @@
 /* ADHD Progress Hub — shell cache only. Never caches /api or auth. */
 /* Bump CACHE when PRECACHE entries or SW behaviour change (avoid colliding open PRs). */
-const CACHE = "adhd-hub-shell-v60";
+const CACHE = "adhd-hub-shell-v61";
 const PRECACHE = [
   "/ui/",
   "/ui/app.css",
@@ -68,12 +68,14 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/mcp")) return;
   if (!url.pathname.startsWith("/ui")) return;
 
-  // Network-first for HTML/JS/CSS so upgrades land; cache as offline fallback.
+  // Network-first for HTML/JS/CSS/modules so upgrades land together; cache as offline fallback.
+  // .mjs must match .js — otherwise a warm shell can pair a new HTML/CSS with a stale module.
   const networkFirst =
     url.pathname === "/ui" ||
     url.pathname === "/ui/" ||
     url.pathname.endsWith(".html") ||
     url.pathname.endsWith(".js") ||
+    url.pathname.endsWith(".mjs") ||
     url.pathname.endsWith(".css");
 
   if (networkFirst) {
