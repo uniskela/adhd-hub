@@ -156,3 +156,37 @@ an ambiguous operation in `needs_review`.
 
 See [Forge backlog migration](../public/forge-backlog-migration.md) for setup,
 CLI and policy configuration, migration states, and supported recovery.
+
+## Mobile and approval candidate
+
+The maintainer authorized incorporating [#381](https://github.com/uniskela/adhd-hub/pull/381)
+at `95e3f896c54c9ab2bb50775ee02cb560e528a8a8` into draft #380.
+Cursor's scoped GO disclosed its earlier frontend authorship. Codex implemented
+the final manifest validation and performed integration verification.
+Independent architecture acceptance and real GitHub sandbox acceptance remain
+open. The six decisions in the decision record still govern the candidate.
+
+After retaining `a675608` and cherry-picking the four subsequent code-bearing
+commits, `91ad31d26f00f75e14284031b851ce33ccedf26d` exactly reproduced the
+accepted tree `d378c67d37d04eb478ea61bf30eace91e1b36109`. The screenshot addition
+and removal remain in #381's history. This record and the Gitleaks fingerprint
+mapping are the only changes from that tree. Gitleaks uses the new commit ID
+for six exact fixture locations containing synthetic plan digests. The scan
+workflow, detection rules and fixture contents are identical.
+
+### Recovery entry points
+
+The shipped dashboard exposes detach and reopen previews. Its execution
+branches have no control or exported entry point. They would approve a newly
+submitted manifest without binding it to the earlier preview. Before exposing
+those branches, require the exact reviewed manifest and add matching and
+drift browser cases.
+
+Use the CLI to carry out recovery. Run `adhd-hub backlog undo PLAN ISSUE`
+with `--reopen` when the verified forge effects need compensation. Add
+`--apply` to stage the pending action. Run `adhd-hub backlog pending` and then
+`adhd-hub backlog approve ACTION` to inspect the actual pending manifest and
+explicitly authorize it with the typed project slug and hidden operator key.
+Check the recovery result before staging a separate detach. Staging alone
+does not execute recovery. The API requires an interactive operator session
+for approval and verifies the current manifest digest and remote counts.
