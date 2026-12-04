@@ -382,11 +382,12 @@ class MigrationService:
         return {
             key: value
             for key, value in op.items()
-            if key not in {"lease_owner", "lease_expires_at", "manifest", "target_key"}
+            if key not in {"lease_owner", "lease_expires_at", "manifest", "target_key", "readback_only"}
         } | {
             "schema_version": 1,
             "plan_version": op["manifest"]["version"],
             "project_slug": op["manifest"]["project_slug"],
+            "readback_only": bool(op["readback_only"]),
         }
 
     def resume(self, operation_id):

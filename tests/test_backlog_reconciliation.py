@@ -34,8 +34,10 @@ def remote(sandbox, monkeypatch):
     return _prepare_remote(sandbox, monkeypatch)
 
 
-def _prepare_remote(sandbox, monkeypatch):
+def _prepare_remote(sandbox, monkeypatch, *, initial_status=None):
     api, state, start = sandbox
+    if initial_status is not None:
+        state.issue["status"] = initial_status
     path, _ = _draft(api)
     applied = _wait(api, _ok(_approve(api, _submit(api, path))))
     assert applied["status"] == "completed"
@@ -93,7 +95,7 @@ def _prepare_remote(sandbox, monkeypatch):
         if req.method == "PATCH":
             assert suffix == f"/issues/{NUMBER}"
             if state.provider == "github":
-                assert req.headers["If-Match"] == '"issue-7"'
+                assert "If-Match" not in req.headers
                 if data["state"] == "closed":
                     assert data["state_reason"] == "not_planned"
             else:
@@ -368,10 +370,10 @@ def test_restart_reconciles_durable_intent_without_replaying(
     original_dispatch = runner.remote._dispatch
     original_save_step = runner.journal.set_step
 
-    def dispatch(forge, step, entry, etag):
+    def dispatch(forge, step, entry):
         if step == write_step and boundary == "before_dispatch":
             raise WorkerExited
-        original_dispatch(forge, step, entry, etag)
+        original_dispatch(forge, step, entry)
         if step == write_step and boundary == "after_applied":
             raise WorkerExited
 
@@ -823,8 +825,8 @@ def test_restart_after_reopen_dispatch_preserves_detach_gate(remote, monkeypatch
 
     dispatch = runner.remote._dispatch
 
-    def exit_after_dispatch(forge, step, entry, etag):
-        dispatch(forge, step, entry, etag)
+    def exit_after_dispatch(forge, step, entry):
+        dispatch(forge, step, entry)
         if step == "reopen":
             raise WorkerExited
 
@@ -933,3 +935,204 @@ def test_verified_recovery_is_bound_to_its_migration_cycle(remote):
     assert _wait(api, _ok(_approve_remote(api, action)))["status"] == "completed"
     _detach_after_recovery(api, newer)
     assert _actions(state).count("close") == _actions(state).count("reopen") == 2
+
+
+GITHUB_BACKLOG = {"category": "backlog", "id": 2, "name": "Backlog"}
+GITHUB_NOT_PLANNED = {"category": "not_planned", "id": 6, "name": "Not planned"}
+
+
+@pytest.mark.parametrize("delivery", ["acknowledged", "lost_ack", "late_event"])
+def test_github_recorded_status_transition_allows_close_reopen_and_detach(sandbox, monkeypatch, delivery):
+    api, state, path, _ = _prepare_remote(sandbox, monkeypatch, initial_status=GITHUB_BACKLOG)
+    if state.provider != "github":
+        pytest.skip("GitHub-derived status fixture")
+
+    withheld = []
+
+    def close(boundary, req):
+        if boundary == "after":
+            state.issue["status"] = GITHUB_NOT_PLANNED
+            if delivery == "late_event":
+                withheld.append(state.timeline.pop())
+            if delivery != "acknowledged":
+                raise httpx.ReadTimeout("fixture acknowledgement lost", request=req)
+
+    def reopen(boundary, _):
+        if boundary == "after":
+            state.issue["status"] = GITHUB_BACKLOG
+
+    state.hooks |= {"close": close, "reopen": reopen}
+    closed = _wait(api, _ok(_approve_remote(api, _pending(api, path))))
+    if delivery == "late_event":
+        assert _steps(closed)["close"]["last_error_code"] == "remote_outcome_unresolved"
+        state.timeline.extend(withheld)
+        closed = _wait(api, _ok(_retry(api, path, closed["id"]), 202))
+    assert closed["status"] == "completed", _steps(closed)["close"]
+    action = _ok(api.agent.post(f"{path}/items/{NUMBER}/reopen"))["action"]
+    assert _wait(api, _ok(_approve_remote(api, action)))["status"] == "completed"
+    _detach_after_recovery(api, path)
+    assert _actions(state) == ["label", "comment", "close", "reopen", "unlabel", "undo_comment"]
+
+
+@pytest.mark.parametrize("legacy_journal", [False, True])
+def test_retry_resolves_late_evidence_without_continuing_approved_writes(remote, legacy_journal):
+    api, state, path, start = remote
+    if state.provider != "github":
+        pytest.skip("GitHub event fixture")
+    withheld = []
+
+    def lose_label_response(boundary, req):
+        if boundary == "after":
+            withheld.append(state.timeline.pop())
+            raise httpx.ReadTimeout("fixture acknowledgement lost", request=req)
+
+    state.hooks["label"] = lose_label_response
+    first = _wait(api, _ok(_approve_remote(api, _pending(api, path))))
+    assert _steps(first)["label"]["last_error_code"] == "remote_outcome_unresolved"
+    assert _actions(state) == ["label"]
+    if legacy_journal:
+        with api.hub.store._conn() as conn:
+            conn.execute("ALTER TABLE backlog_operations DROP COLUMN readback_only")
+            conn.execute(
+                "UPDATE backlog_operation_steps SET result=json_remove(result, '$.observation') "
+                "WHERE operation_id=? AND step='label'",
+                (first["id"],),
+            )
+        api.hub._forge_jobs.shutdown(wait=True)
+        api = start()
+    state.timeline.extend(withheld)
+
+    reconciled = _wait(api, _ok(_retry(api, path, first["id"]), 202))
+    assert _actions(state) == ["label"]
+    assert reconciled["status"] == "completed_with_failures"
+    assert reconciled["approval_hash"] == first["approval_hash"]
+    verified = _steps(reconciled)["label"]["result"]
+    assert verified["mutated"] is True
+    assert verified["intent"]["delivery"] == "in_flight"
+    assert verified["observation"]["outcome"] == "verified_applied"
+    assert _retry(api, path, first["id"]).status_code == 409
+
+
+@pytest.mark.parametrize(
+    ("delta", "outcome"),
+    [
+        ({"status": None}, "ambiguous"),
+        ({"status": []}, "ambiguous"),
+        ({"status": {"category": "not_planned", "id": "6", "name": "Not planned"}}, "ambiguous"),
+        ({"status": {"category": "not_planned", "id": 7, "name": "Not planned"}}, "ambiguous"),
+        ({"status": {"category": "completed", "id": 5, "name": "Done"}}, "ambiguous"),
+        ({"title": "Externally edited title"}, "externally_modified"),
+        ({"body": "Externally edited body"}, "externally_modified"),
+        ({"state_reason": "completed"}, "ambiguous"),
+    ],
+)
+def test_github_status_validation_preserves_strict_source_checks(sandbox, monkeypatch, delta, outcome):
+    api, state, path, _ = _prepare_remote(sandbox, monkeypatch, initial_status=GITHUB_BACKLOG)
+    if state.provider != "github":
+        pytest.skip("GitHub-derived status fixture")
+
+    def change(boundary, _):
+        if boundary == "after":
+            state.issue.update(status=GITHUB_NOT_PLANNED)
+            state.issue.update(delta)
+
+    state.hooks["close"] = change
+    operation = _wait(api, _ok(_approve_remote(api, _pending(api, path))))
+    result = _steps(operation)["close"]["result"]
+    assert _steps(operation)["close"]["last_error_code"] == "remote_outcome_unresolved"
+    assert result["observation"]["outcome"] == outcome
+    assert state.issue["state"] == "closed"
+    assert _actions(state) == ["label", "comment", "close"]
+
+
+@pytest.mark.parametrize("write_step", ["label", "comment", "close"])
+def test_unexpected_status_appearance_is_never_ignored(remote, write_step):
+    api, state, path, _ = remote
+
+    def add_status(boundary, _):
+        if boundary == "after":
+            state.issue["status"] = GITHUB_NOT_PLANNED
+
+    state.hooks[write_step] = add_status
+    operation = _wait(api, _ok(_approve_remote(api, _pending(api, path))))
+    assert _steps(operation)[write_step]["last_error_code"] == "remote_outcome_unresolved"
+    expected = (
+        "ambiguous" if state.provider == "github" and write_step == "close" else "externally_modified"
+    )
+    assert _steps(operation)[write_step]["result"]["observation"]["outcome"] == expected
+
+
+def test_evidence_only_retry_is_operator_gated_serialized_and_restart_safe(remote, monkeypatch):
+    api, state, path, start = remote
+    if state.provider != "github":
+        pytest.skip("GitHub event fixture")
+    runner = api.hub.backlog.migration
+    withheld = []
+
+    def lose_response(boundary, request):
+        if boundary == "after":
+            withheld.append(state.timeline.pop())
+            raise httpx.ReadTimeout("fixture acknowledgement lost", request=request)
+
+    state.hooks["label"] = lose_response
+    first = _wait(api, _ok(_approve_remote(api, _pending(api, path))))
+    op_id = first["id"]
+    original = _steps(first)["label"]["result"]
+    assert original["observation"]["outcome"] == "ambiguous"
+    retry_path = f"{path}/items/{NUMBER}/retry"
+    denied = api.agent.post(retry_path, params={"operation_id": op_id})
+    assert denied.status_code == 403
+    state.timeline.extend(withheld)
+
+    class WorkerExited(BaseException):
+        pass
+
+    with monkeypatch.context() as injected:
+        injected.setattr(runner, "_enqueue", lambda _: {})
+        barrier = Barrier(2)
+
+        def request_recovery(_):
+            barrier.wait(timeout=5)
+            return _retry(api, path, op_id).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            assert sorted(workers.map(request_recovery, range(2))) == [202, 409]
+
+        set_step = runner.journal.set_step
+
+        def crash_before_commit(conn, op_id, number, step, status, **kwargs):
+            if step == "label" and status == "succeeded":
+                raise WorkerExited
+            return set_step(conn, op_id, number, step, status, **kwargs)
+
+        injected.setattr(runner.journal, "set_step", crash_before_commit)
+        with pytest.raises(WorkerExited):
+            runner.run(op_id)
+
+    with api.hub.store._conn() as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM activity_events WHERE event_type='backlog.remote_outcome_observed'"
+        ).fetchone()[0] == 1
+        conn.execute("UPDATE backlog_operations SET lease_expires_at=0 WHERE id=?", (op_id,))
+    api.hub._forge_jobs.shutdown(wait=True)
+    restarted = start()
+    receipt = _ok(restarted.browser.post(f"/api/backlog/operations/{op_id}/resume", headers=OPERATOR), 202)
+    result = _wait(restarted, receipt)
+    assert result["readback_only"] == 1
+    assert _steps(result)["label"]["result"]["intent"]["before"] == original["before"]
+    assert _steps(result)["comment"]["last_error_code"] == "remote_new_approval_required"
+    assert _actions(state) == ["label"]
+    with restarted.hub.store._conn() as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM activity_events WHERE event_type='backlog.remote_outcome_observed'"
+        ).fetchone()[0] == 2
+        assert conn.execute(
+            "SELECT 1 FROM activity_events WHERE id=?", (original["observation"]["event_id"],)
+        ).fetchone()
+
+    # The verified partial effect can be undone, but only with a new approval.
+    action = _ok(restarted.agent.post(f"{path}/items/{NUMBER}/reopen"))["action"]
+    assert _actions(state) == ["label"]
+    state.issue["title"] = "Edited after the recovery preview"
+    assert _approve_remote(restarted, action).json()["detail"] == "recovery_source_changed"
+    assert _actions(state) == ["label"]

@@ -4,7 +4,10 @@ This report covers the integrated stack in `uniskela/adhd-hub`. The
 [architecture candidate](../internal/superpowers/specs/2026-11-28-forge-backlog-manager-design.md)
 incorporates [#371](https://github.com/uniskela/adhd-hub/pull/371) and the
 [maintainer decision record](../internal/contracts/forge-backlog-manager-decision-addendum.md).
-Independent architecture and real GitHub sandbox acceptance remain pending.
+[Gemini independently accepted the architecture on the frozen candidate](https://github.com/uniskela/adhd-hub/issues/370#issuecomment-7370938038).
+The [real GitHub sandbox review returned NO-GO](https://github.com/uniskela/adhd-hub/issues/370#issuecomment-7372521828).
+The provider corrections and proposed follow-up are documented under
+[GitHub sandbox remediation](#github-sandbox-remediation).
 The scanner and advisory engine are in [#372](https://github.com/uniskela/adhd-hub/pull/372),
 local migration in [#373](https://github.com/uniskela/adhd-hub/pull/373), remote
 reconciliation in [#374](https://github.com/uniskela/adhd-hub/pull/374), and the
@@ -58,6 +61,60 @@ Inbox primary authority or soft-dismiss an untouched thread created for the
 migration. Subsequent Inbox imports still use the normal source-identity
 guard. A new migration may create a new destination after a verified dismissal
 without reviving or overwriting the historical thread.
+
+## GitHub sandbox remediation
+
+The reviewed draft [#380](https://github.com/uniskela/adhd-hub/pull/380) is
+`82fcb664ae0ef58b36a16a88fd73e0212ccb0089`, tree
+`77bd5009cc9bbdfed51bb71c206aec58390923ef`, on main baseline
+`0ec41c808526dc506a8ccd46e7558c19ebc86d06`. Gemini's architecture GO
+applies to the frozen candidate. The GitHub remediation needs its own review
+and provider reacceptance. The six maintainer decisions and calendar
+failure disposition carry forward.
+
+| Finding | Correction and evidence |
+| --- | --- |
+| R1 | All eight sandbox closes landed and then failed verification. The raw issue changed from status `{"category":"backlog","id":2,"name":"Backlog"}` to `{"category":"not_planned","id":6,"name":"Not planned"}`. The provider-specific comparison recognises that exact delta and the inverse on reopen. Fixtures exercise both delivery acknowledgements and attributable events after lost acknowledgements. Strict identity, content, reason, comments and timeline checks still apply. The inverse has fixture evidence only. |
+| R2 | On the frozen code, a retry could stay unresolved indefinitely or resume undispatched writes as soon as late evidence appeared. A retry of an explicitly unresolved delivery now permanently fences the original approval to evidence-only execution. The journal retains dispatch intent, saves fresh snapshots, and adds an outcome activity record. Concurrent execution still uses the repository lease. |
+| R4 | The sandbox got HTTP 400 for current, stale, weak and strong ETag variants and for `If-Match: *`. A title edit could leave the weak ETag unchanged. FBM removes its conditional header and retains immediate pre-write and full post-write verification. A concurrent edit can land inside the GitHub write window. |
+
+The [operator procedure](../public/forge-backlog-migration.md#reconcile-an-unresolved-delivery)
+uses the existing operator-authorized CLI retry. The REST operation receipt
+adds `readback_only` and per-step evidence references. The journal adds one
+default-off column, so existing operations and approval hashes retain their
+meaning. A definitive rejection reports `verified_not_applied`. An unchanged
+issue after uncertain delivery remains ambiguous. An observed conflicting
+change is reported as `externally_modified` and also remains unresolved.
+Transient readback unavailability and a crash before an unresolved verdict
+continue to use the ordinary interrupted-operation rules.
+
+### Proposed contract for unresolved conflicts
+
+The existing recovery contract cannot safely settle a delivery when complete
+provider evidence still lacks attribution or shows conflicts. It also cannot
+issue a fresh manifest for unfinished compensation after evidence-only reopen.
+These cases stay blocked. A separate architecture review should decide whether
+to add a CLI-only resolution and compensation continuation contract.
+
+- A read-only preview would bind the original operation ID, approval hash,
+  phase, plan and revision, full repository and issue identity, write step,
+  recorded delivery, before and current snapshot IDs, attributable mutation
+  evidence, explicit conflicting fields and events, and the proposed resolution
+  and its consequences. It would show the source evidence to the operator
+  through authenticated Hub access.
+- An operator could acknowledge and retain a conflict or ambiguity. Upgrading
+  a verdict to verified applied or verified not applied would require
+  independently verifiable provider evidence. An acknowledgment would never
+  establish a remote fact or authorize a mutation.
+- A separate, expiring approval would bind the preview and current journal
+  version. Execution would re-read the pinned target and reject changed or
+  incomplete evidence, then serialize the append-only decision with the
+  existing lease. Repeated approval would return the same recorded result.
+- Resolution would close off the old write approval. Any later compensation
+  would require a new manifest for only the remaining writes, with fresh
+  source and local checkpoints and the existing operator confirmation. Detach
+  would still require verification of every required inverse and the current
+  open-state checkpoint.
 
 ### Gitea 1.22.6 reproduction
 

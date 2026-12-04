@@ -254,10 +254,15 @@ def _operation(client, args):
     command = args.backlog_command
     if command == "status":
         return status
+    if command == "resume":
+        status["readback_only"] = _readback_only(status)
     preview = {"dry_run": True, "action": command, "operation": status}
     if not args.apply:
         return preview
-    key = _confirm(preview["operation"], status["project_slug"], action=f"{command} this operation")
+    action = f"{command} this operation"
+    if command == "resume" and status["readback_only"]:
+        action = "resume evidence-only reconciliation"
+    key = _confirm(preview["operation"], status["project_slug"], action=action)
     return _request(client, "POST", f"{path}/{command}", approval=key)
 
 
@@ -279,16 +284,29 @@ def _retry(client, args):
         if op["plan_id"] != args.plan_id or not steps:
             raise BacklogCliError("This operation does not include the selected plan item.")
         params["operation_id"] = args.operation
-        preview.update(operation_id=op["id"], phase=op["phase"], status=op["status"], steps=steps)
+        preview.update(
+            operation_id=op["id"], phase=op["phase"], status=op["status"], steps=steps,
+            readback_only=_readback_only(op),
+        )
     if not args.apply:
         return {"dry_run": True, "action": "retry", **preview}
-    key = _confirm(preview, plan["project_slug"], action="retry this plan item")
+    action = (
+        "reconcile provider evidence without sending writes"
+        if preview.get("readback_only") else "retry this plan item"
+    )
+    key = _confirm(preview, plan["project_slug"], action=action)
     return _request(
         client,
         "POST",
         f"{path}/items/{args.issue_number}/retry",
         params=params,
         approval=key,
+    )
+
+
+def _readback_only(operation):
+    return bool(operation.get("readback_only")) or any(
+        step.get("last_error_code") == "remote_outcome_unresolved" for step in operation["steps"]
     )
 
 

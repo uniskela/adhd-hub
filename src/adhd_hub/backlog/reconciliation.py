@@ -10,8 +10,9 @@ from adhd_hub.backlog.backup_evidence import require_export
 from adhd_hub.backlog.classify import _protect
 from adhd_hub.backlog.journal import ACTIVE, OperationError
 from adhd_hub.backlog.local_apply import verify_local
+from adhd_hub.backlog.migration_events import record_event
 from adhd_hub.backlog.models import MAX_REMOTE_ITEMS, MIGRATION_LABEL, Disposition, ProtectionFlag
-from adhd_hub.backlog.remote_evidence import matches_write, same_source
+from adhd_hub.backlog.remote_evidence import has_conflicting_changes, matches_write, same_source
 from adhd_hub.backlog.remote_forge import RemoteForge, RemoteWriteError
 from adhd_hub.backlog.scanner import ForgeReader, ScanReadError, _login, _remote_id, digest
 from adhd_hub.backlog.snapshots import (
@@ -496,7 +497,10 @@ class RemoteReconciliation:
 
         with self.journal.owned(op_id, owner) as conn:
             result = self.journal.step(conn, op_id, number, step)["result"]
-            readback = step == "postcheck" or result.get("delivery") in _UNRESOLVED
+            dispatched = result.get("delivery") in _UNRESOLVED
+            readback = op["readback_only"] or step == "postcheck" or dispatched
+            if op["readback_only"] and step in entry["writes"] and not dispatched:
+                raise OperationError("remote_new_approval_required")
             before = self._boundaries(conn, op, plan, item, entry, step, readback=readback)
         current_scan = scan
         try:
@@ -520,7 +524,7 @@ class RemoteReconciliation:
                     raise OperationError("remote_source_changed")
                 self._success(op, owner, plan, item, entry, step, current)
                 return
-            if result.get("delivery") in _UNRESOLVED:
+            if dispatched:
                 self._resolve(op, owner, plan, item, entry, step, before, current, result)
                 return
             if not same_source(before, current):
@@ -564,7 +568,7 @@ class RemoteReconciliation:
                     conn, op_id, number, step, "running", result=intent, count=False
                 )
             try:
-                self._dispatch(forge, step, entry, response.headers.get("ETag"))
+                self._dispatch(forge, step, entry)
             except RemoteWriteError as exc:
                 if exc.ambiguous:
                     intent["code"] = exc.code
@@ -581,7 +585,20 @@ class RemoteReconciliation:
                     break
                 delay = exc.retry_after if exc.retry_after is not None else 2**attempt
                 with self.journal.owned(op_id, owner) as conn:
-                    rejected = {"delivery": "rejected", "code": exc.code}
+                    attempt_count = self.journal.step(conn, op_id, number, step)["attempts"]
+                    event_id = record_event(
+                        conn, "backlog.remote_outcome_observed", plan.project_slug,
+                        f"fbm:{op_id}:remote_outcome:{number}:{step}:rejected:{attempt_count}:{attempt}",
+                        metadata={
+                            "operation_id": op_id, "issue_number": number, "step": step,
+                            "status": "verified_not_applied", "previous_status": "in_flight",
+                            "error": exc.code, "external_fingerprint": before.snapshot_id,
+                        },
+                    )
+                    rejected = {
+                        "delivery": "rejected", "code": exc.code, "before": before.snapshot_id,
+                        "observation": {"outcome": "verified_not_applied", "event_id": event_id},
+                    }
                     if exc.code == "rate_limited":
                         rejected["retry_at"] = time.time() + delay
                     self.journal.set_step(
@@ -620,7 +637,7 @@ class RemoteReconciliation:
         self._resolve(op, owner, plan, item, entry, step, before, current, intent)
 
     @staticmethod
-    def _dispatch(forge, step, entry, etag):
+    def _dispatch(forge, step, entry):
         number = entry["number"]
         if step in {"label", "unlabel"}:
             method = forge.add_label if step == "label" else forge.remove_label
@@ -628,10 +645,12 @@ class RemoteReconciliation:
         elif step in {"comment", "undo_comment"}:
             forge.comment(number, entry["comment"])
         else:
-            forge.set_state(number, "closed" if step == "close" else "open", etag=etag)
+            forge.set_state(number, "closed" if step == "close" else "open")
 
     def _resolve(self, op, owner, plan, item, entry, step, before, current, intent):
-        if intent["before"] != before.snapshot_id or not matches_write(
+        # Keep the durable dispatch intent, including a lost acknowledgement code.
+        intent = {key: intent[key] for key in ("before", "delivery", "code") if key in intent}
+        if intent["before"] == before.snapshot_id and matches_write(
             before,
             current,
             step,
@@ -639,11 +658,41 @@ class RemoteReconciliation:
             op["manifest"]["actor"],
             acknowledged=intent["delivery"] == "acknowledged",
         ):
-            raise OperationError("remote_outcome_unresolved")
-        self._success(op, owner, plan, item, entry, step, current, mutated=True)
-
-    def _success(self, op, owner, plan, item, entry, step, snapshot, *, mutated=False):
+            self._success(op, owner, plan, item, entry, step, current, intent=intent)
+            return
+        outcome = (
+            "externally_modified"
+            if has_conflicting_changes(before, current, step, op["manifest"]["actor"])
+            else "ambiguous"
+        )
         number = entry["number"]
+        with self.journal.owned(op["id"], owner) as conn:
+            self._boundaries(conn, op, plan, item, entry, step, readback=True)
+            evidence = self._record_observation(conn, op, number, step, current, intent, outcome)
+            self.journal.set_step(
+                conn, op["id"], number, step, "needs_review",
+                result=intent | {"observation": evidence},
+                error="remote_outcome_unresolved",
+            )
+        raise OperationError("remote_outcome_unresolved")
+
+    @staticmethod
+    def _record_observation(conn, op, number, step, snapshot, intent, outcome):
+        snapshot_id = save_snapshot(conn, snapshot)
+        event_id = record_event(
+            conn, "backlog.remote_outcome_observed", op["manifest"]["project_slug"],
+            f"fbm:{op['id']}:remote_outcome:{number}:{step}:{snapshot_id}",
+            metadata={
+                "operation_id": op["id"], "issue_number": number, "step": step,
+                "status": outcome, "previous_status": intent["delivery"],
+                "fingerprint": snapshot_id, "external_fingerprint": intent["before"],
+            },
+        )
+        return {"outcome": outcome, "snapshot_id": snapshot_id, "event_id": event_id}
+
+    def _success(self, op, owner, plan, item, entry, step, snapshot, *, intent=None):
+        number = entry["number"]
+        mutated = intent is not None
         with self.journal.owned(op["id"], owner) as conn:
             # An existing write can be verified after a policy edit without approving another.
             self._boundaries(
@@ -653,10 +702,16 @@ class RemoteReconciliation:
                 item,
                 entry,
                 step,
-                readback=mutated or step == "postcheck",
+                readback=op["readback_only"] or mutated or step == "postcheck",
             )
-            snapshot_id = save_snapshot(conn, snapshot)
+            evidence = (
+                self._record_observation(conn, op, number, step, snapshot, intent, "verified_applied")
+                if mutated else None
+            )
+            snapshot_id = evidence["snapshot_id"] if evidence else save_snapshot(conn, snapshot)
             result = {"snapshot_id": snapshot_id, "mutated": mutated, "state": snapshot.issue.state}
+            if evidence:
+                result.update(intent=intent, observation=evidence)
             event = None
             if mutated or step == "postcheck" or (step == "precheck" and entry.get("refresh")):
                 local = self.journal.step(conn, entry["local_operation_id"], number, "verify")

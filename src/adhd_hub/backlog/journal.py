@@ -55,10 +55,11 @@ def init_operations(conn: sqlite3.Connection):
         );
     """)
 
-    if "retry_issue_number" not in {
-        row[1] for row in conn.execute("PRAGMA table_info(backlog_operations)")
-    }:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(backlog_operations)")}
+    if "retry_issue_number" not in columns:
         conn.execute("ALTER TABLE backlog_operations ADD COLUMN retry_issue_number INTEGER")
+    if "readback_only" not in columns:
+        conn.execute("ALTER TABLE backlog_operations ADD COLUMN readback_only INTEGER NOT NULL DEFAULT 0")
 
 
 class Journal:
@@ -434,6 +435,11 @@ class Journal:
         self.interrupt_expired()
         with self.write() as conn:
             op = self._operation(conn, op_id)
+            readback_only = op["readback_only"] or bool(conn.execute(
+                """SELECT 1 FROM backlog_operation_steps WHERE operation_id=?
+                   AND last_error_code='remote_outcome_unresolved' LIMIT 1""",
+                (op_id,),
+            ).fetchone())
             if number is None:
                 if op["status"] != "interrupted":
                     raise OperationError("not_interrupted")
@@ -452,10 +458,12 @@ class Journal:
                        ORDER BY rowid LIMIT 1""",
                     (op_id, number),
                 ).fetchone()
-                if not row or (
-                    row["status"] == "needs_review" and json.loads(row["result"]).get("delivery")
-                    not in {"in_flight", "acknowledged"}
-                ) or row["status"] == "skipped":
+                if not row or row["status"] == "skipped":
+                    raise OperationError("not_retryable")
+                delivery = json.loads(row["result"]).get("delivery")
+                if readback_only and delivery not in {"in_flight", "acknowledged"}:
+                    raise OperationError("remote_new_approval_required")
+                if row["status"] == "needs_review" and delivery not in {"in_flight", "acknowledged"}:
                     raise OperationError("not_retryable")
                 # Preserve any in-flight remote intent and every successful boundary.
                 conn.execute(
@@ -476,8 +484,8 @@ class Journal:
             try:
                 conn.execute(
                     """UPDATE backlog_operations SET status='queued', finished_at=NULL, cancel_requested=0,
-                       retry_issue_number=COALESCE(?,retry_issue_number) WHERE id=?""",
-                    (number, op_id),
+                       retry_issue_number=COALESCE(?,retry_issue_number), readback_only=? WHERE id=?""",
+                    (number, int(readback_only), op_id),
                 )
             except sqlite3.IntegrityError:
                 raise OperationError("operation_conflict") from None

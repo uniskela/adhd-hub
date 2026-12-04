@@ -144,7 +144,7 @@ approving any new writes.
 | Interrupted | Any active intent remains in the journal. | Resume after the lease expires. The worker first reads back pending effects. |
 | Failed retryable | A probe or a known rejected request failed. | Retry the specific issue with the `operation_id` query parameter. |
 | Failed permanent | Permission, configuration, or a validation requirement failed. | Correct the cause before retrying. For verified partial effects, preview recovery instead. |
-| Needs review | The source changed, a recovery conflicts, or a dispatched write cannot be attributed. | An unresolved write can be probed again. A retry does not resend it. Inspect the forge and journal if the result stays unclear. |
+| Needs review | The source changed, a recovery conflicts, or a dispatched write cannot be attributed. | For `remote_outcome_unresolved`, use the CLI procedure below to read back the issue and record the evidence. |
 
 If an issue changed before any remote effect, review the updated issue and submit
 a single-issue preview with `"refresh_source":{"reason":"…"}` alongside the
@@ -152,6 +152,39 @@ remote selection. This requires a new approval. The preview includes the new
 revision and protection flags. The worker archives the exact reviewed revision
 without replacing the original association or changing continuity. An existing
 or unresolved remote effect prevents re-approval this way.
+
+## Reconcile an unresolved delivery
+
+1. Run `adhd-hub backlog status OPERATION` to identify the issue, step, and
+   recorded dispatch state. The result includes the before snapshot ID and,
+   when a source snapshot could be captured, an observation with a current
+   snapshot ID and activity event ID. Incomplete snapshots cannot establish
+   delivery. Review original and current evidence in
+   the authenticated snapshot API at `/api/backlog/snapshots/{snapshot_id}`
+   with `include_comments=true` if you need comment bodies.
+2. Preview `adhd-hub backlog retry PLAN ISSUE --operation OPERATION`. Add
+   `--apply` and confirm in the terminal to request another bounded provider
+   read. Retrying a recorded unresolved delivery switches the original
+   operation permanently to evidence-only mode. The worker uses fresh evidence
+   from the pinned repository and approved forge account. It never sends the
+   disputed request or any remaining writes from that approval.
+3. Interpret the resulting evidence using the table below. Reopen still needs
+   its own reviewed manifest and operator approval. Detach still requires an
+   eligible local checkpoint and, where applicable, a verified remote reversal.
+
+| Outcome | Meaning and consequence |
+| --- | --- |
+| `verified_applied` | The complete source matches the approved delta and the journal has the required acknowledgement or attribution. The verified effect can be considered by the existing reopen preview. |
+| `verified_not_applied` | The provider definitively rejected the request. A timeout followed by an unchanged read does not qualify. |
+| `externally_modified` | The read shows a change outside the approved write. Delivery remains unresolved, even when the target state is visible. |
+| `ambiguous` | The available evidence establishes neither delivery nor rejection. The existing reopen and detach guards still apply. |
+
+Each readback preserves the original intent and appends a dated activity
+record. A completed readback can leave an operation partially applied with
+`remote_new_approval_required` for a later step. The current CLI supports
+reviewing and reversing verified forward effects with a separately approved
+reopen manifest. It has no override for unresolved delivery and cannot
+re-authorize unfinished compensation after an evidence-only reopen retry.
 
 ## Recover a verified remote change
 
@@ -186,13 +219,22 @@ page without terminal pagination evidence also stays incomplete. Durable capture
 can read deeper, up to 2,000 comments and 2,000 retained timeline events within
 its request budget. Reads that stop at a safety limit remain protected.
 
-Providers can omit attribution events or ignore conditional issue writes.
-Reconciliation checks for unexpected changes before and after a request. If a
-lost response cannot be attributed to the approved forge account, including
-when attribution is missing, it records `needs_review`. Compatible events and
-permission fields vary across Gitea versions. Detail-read compatibility was
-verified on a disposable Gitea 1.22.6 instance. Write and recovery cases use
-isolated provider fixtures. The operator controls and recovery flows use REST in these stages.
+GitHub rejected conditional issue writes in a disposable sandbox, and its weak
+ETags sometimes stayed unchanged after edits. FBM checks the issue immediately
+before dispatch and compares a complete readback afterward. GitHub can still
+accept a mutation racing with a concurrent edit. Readback may detect the
+conflict after a write lands. GitHub writes have no atomic compare-and-swap
+guarantee.
+
+For GitHub state changes, reconciliation recognises the recorded derived
+`Backlog` → `Not planned` status pair and its inverse, and supports issues
+without a status field. Unexpected status changes and missing attribution after
+a lost response still require review. The reverse status transition currently
+has fixture coverage pending GitHub sandbox reacceptance.
+
+Compatible events and permission fields vary across Gitea versions.
+Detail-read and recovery behaviour were verified on a disposable Gitea 1.22.6
+instance within the documented limits.
 
 ## CLI and MCP
 

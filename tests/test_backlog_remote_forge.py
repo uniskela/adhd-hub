@@ -44,11 +44,11 @@ def test_remote_forge_uses_provider_specific_minimal_payloads(forge, provider, h
 
     adapter = forge(transport, provider)
     label_id = adapter.lookup_label(label)
-    adapter.add_label(5, label, label_id, etag='"issue:v1"')
-    adapter.comment(5, "Approved text\n<!-- marker -->", etag='"issue:v2"')
-    adapter.set_state(5, "closed", etag='"issue:v3"')
-    adapter.set_state(5, "open", etag='W/"weak"')
-    adapter.remove_label(5, label, label_id, etag='"issue:v5"')
+    adapter.add_label(5, label, label_id)
+    adapter.comment(5, "Approved text\n<!-- marker -->")
+    adapter.set_state(5, "closed")
+    adapter.set_state(5, "open")
+    adapter.remove_label(5, label, label_id)
 
     assert label_id == 81
     github = provider == "github"
@@ -67,7 +67,7 @@ def test_remote_forge_uses_provider_specific_minimal_payloads(forge, provider, h
             "PATCH",
             issue,
             {"state": "closed", **({"state_reason": "not_planned"} if github else {})},
-            '"issue:v3"' if github else None,
+            None,
         ),
         ("PATCH", issue, {"state": "open"}, None),
         ("DELETE", f"{issue}/labels/{'hub%3A%20migrated%2Fnow' if github else '81'}", None, None),

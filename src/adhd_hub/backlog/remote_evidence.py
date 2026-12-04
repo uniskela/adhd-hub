@@ -22,6 +22,9 @@ _EVENT_NAMES = {
     "close": {"close", "closed"},
     "reopen": {"reopen", "reopened"},
 }
+# The GitHub sandbox returned these exact derived status values for an issue close.
+_GITHUB_BACKLOG = {"category": "backlog", "id": 2, "name": "Backlog"}
+_GITHUB_NOT_PLANNED = {"category": "not_planned", "id": 6, "name": "Not planned"}
 
 
 def _attributed(row, account, *, require_id):
@@ -45,6 +48,64 @@ def _stable_issue(snapshot, ignored, step):
     return fields
 
 
+def _github_state_step(before, step):
+    return before.issue.identity.provider == "github" and step in {"close", "reopen"}
+
+
+def _github_status_matches(before, after, step):
+    if "status" not in before.raw and "status" not in after.raw:
+        return True
+    left, right = before.raw.get("status"), after.raw.get("status")
+    for value in (left, right):
+        if (
+            not isinstance(value, dict)
+            or set(value) != {"category", "id", "name"}
+            or type(value["id"]) is not int
+            or not 0 < value["id"] < 2**63
+            or not isinstance(value["category"], str)
+            or not value["category"].strip()
+            or not isinstance(value["name"], str)
+            or not value["name"].strip()
+        ):
+            return False
+    pair = (_GITHUB_BACKLOG, _GITHUB_NOT_PLANNED)
+    return left == right or (left, right) == (pair if step == "close" else pair[::-1])
+
+
+def _other_issue_changes(before, after, step):
+    ignored = {"updated_at"} | _CHANGED_FIELDS[step]
+    if _github_state_step(before, step):
+        ignored.add("status")
+    return _stable_issue(before, ignored, step) != _stable_issue(after, ignored, step)
+
+
+def has_conflicting_changes(before, after, step, actor):
+    """Identify independent changes in complete evidence without inferring delivery."""
+    if not after.complete or before.issue.identity != after.issue.identity:
+        return False
+    if _other_issue_changes(before, after, step):
+        return True
+    comments = {row["id"]: row for row in after.comments}
+    if any(comments.get(row["id"]) != row for row in before.comments):
+        return True
+    if step in {"close", "reopen", "label", "unlabel"} and before.comments != after.comments:
+        return True
+    old = Counter(digest(row) for row in before.timeline)
+    for event in after.timeline:
+        key = digest(event)
+        if old[key]:
+            old[key] -= 1
+            continue
+        user = event.get("actor") or event.get("user")
+        if (
+            _event_name(event) not in _EVENT_NAMES.get(step, set())
+            or isinstance(user, dict)
+            and _login({"user": user}) not in (None, "", actor["login"])
+        ):
+            return True
+    return bool(+old)
+
+
 def same_source(before: Snapshot, after: Snapshot) -> bool:
     # The version and fetch timestamp belong to Hub, not the remote issue.
     return (
@@ -64,8 +125,9 @@ def matches_write(before, after, step, entry, actor, *, acknowledged):
         after.issue.identity,
     ):
         return False
-    ignored = {"updated_at"} | _CHANGED_FIELDS[step]
-    if _stable_issue(before, ignored, step) != _stable_issue(after, ignored, step):
+    if _other_issue_changes(before, after, step):
+        return False
+    if _github_state_step(before, step) and not _github_status_matches(before, after, step):
         return False
 
     if step in {"close", "reopen"}:

@@ -328,7 +328,10 @@ def test_plan_with_ai_waits_for_advice_before_drafting(mock_hub, monkeypatch, ca
     ]
 
 
-def test_retry_sends_operator_key_only_to_selected_operation(mock_hub, monkeypatch, capsys):
+@pytest.mark.parametrize("unresolved", [False, True])
+def test_retry_sends_operator_key_only_to_selected_operation(
+    mock_hub, monkeypatch, capsys, unresolved
+):
     confirm(monkeypatch)
 
     def handle(request):
@@ -347,7 +350,11 @@ def test_retry_sends_operator_key_only_to_selected_operation(mock_hub, monkeypat
                     "plan_id": "plan",
                     "phase": "remote",
                     "status": "completed_with_failures",
-                    "steps": [{"issue_number": 7, "status": "failed_retryable"}],
+                    "steps": [{
+                        "issue_number": 7,
+                        "status": "needs_review" if unresolved else "failed_retryable",
+                        "last_error_code": "remote_outcome_unresolved" if unresolved else None,
+                    }],
                 },
             )
         assert request.method == "POST"
@@ -357,10 +364,13 @@ def test_retry_sends_operator_key_only_to_selected_operation(mock_hub, monkeypat
         return httpx.Response(202, json={"operation_id": "operation"})
 
     mock_hub(handle)
+    assert run("retry", "plan", "7", "--operation", "operation", "--json") == 0
+    assert json.loads(capsys.readouterr().out)["readback_only"] is unresolved
     assert run("retry", "plan", "7", "--operation", "operation", "--apply", "--json") == 0
     result = capsys.readouterr()
     assert json.loads(result.out) == {"operation_id": "operation"}
-    assert "failed_retryable" in result.err
+    assert ("remote_outcome_unresolved" if unresolved else "failed_retryable") in result.err
+    assert ("reconcile provider evidence without sending writes" in result.err) is unresolved
     assert KEY not in result.out + result.err
 
 

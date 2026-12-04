@@ -16,7 +16,6 @@ from adhd_hub.backlog.scanner import (
 from adhd_hub.forge.config import ForgeProvider
 from adhd_hub.forge.repo_sync import _headers
 
-_STRONG_ETAG = re.compile(r'"[\x21\x23-\x7e]{1,256}"')
 _LABEL_PAGE_SIZE = 50
 _LABEL_PAGES = 20
 
@@ -157,13 +156,7 @@ class RemoteForge:
                 raise RemoteWriteError("label_not_found", 404)
         raise RemoteWriteError("label_lookup_incomplete")
 
-    def _write(
-        self, method: str, url: str, *, payload: dict | None = None, etag: str | None = None
-    ) -> None:
-        headers = _headers(self.reader.cfg)
-        if self.github and isinstance(etag, str) and _STRONG_ETAG.fullmatch(etag):
-            # Providers can ignore conditional writes. The caller still reads back the result.
-            headers["If-Match"] = etag
+    def _write(self, method: str, url: str, *, payload: dict | None = None) -> None:
         try:
             self.reader.check()
         except ScanReadError as exc:
@@ -172,7 +165,7 @@ class RemoteForge:
             response = self.reader.client.request(
                 method,
                 url,
-                headers=headers,
+                headers=_headers(self.reader.cfg),
                 json=payload,
                 auth=None,
                 follow_redirects=False,
@@ -203,7 +196,7 @@ class RemoteForge:
             retry_after=delay,
         )
 
-    def add_label(self, number: int, name: str, label_id: int, *, etag: str | None = None) -> None:
+    def add_label(self, number: int, name: str, label_id: int) -> None:
         _label_segment(name)
         if not _valid_id(label_id):
             raise RemoteWriteError("invalid_label")
@@ -214,7 +207,7 @@ class RemoteForge:
         )
 
     def remove_label(
-        self, number: int, name: str, label_id: int, *, etag: str | None = None
+        self, number: int, name: str, label_id: int
     ) -> None:
         segment = _label_segment(name)
         if not _valid_id(label_id):
@@ -223,7 +216,7 @@ class RemoteForge:
             "DELETE", f"{self._issue_url(number)}/labels/{segment if self.github else label_id}"
         )
 
-    def comment(self, number: int, body: str, *, etag: str | None = None) -> None:
+    def comment(self, number: int, body: str) -> None:
         if not isinstance(body, str) or not body.strip():
             raise RemoteWriteError("invalid_comment")
         try:
@@ -232,11 +225,10 @@ class RemoteForge:
             raise RemoteWriteError("invalid_comment") from None
         self._write("POST", f"{self._issue_url(number)}/comments", payload={"body": body})
 
-    def set_state(self, number: int, state: str, *, etag: str | None = None) -> None:
+    def set_state(self, number: int, state: str) -> None:
         if state not in ("open", "closed"):
             raise RemoteWriteError("invalid_state")
         payload = {"state": state}
         if self.github and state == "closed":
             payload["state_reason"] = "not_planned"
-        # The issue ETag belongs to this endpoint, while labels and comments are subresources.
-        self._write("PATCH", self._issue_url(number), payload=payload, etag=etag)
+        self._write("PATCH", self._issue_url(number), payload=payload)
