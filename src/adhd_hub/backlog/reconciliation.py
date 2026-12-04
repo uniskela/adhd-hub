@@ -38,6 +38,11 @@ CLOSE_TEXT = (
     "The original issue and comments are unchanged."
 )
 UNDO_TEXT = "Reversed the earlier backlog migration notice. Local Hub history was preserved."
+GITHUB_REOPEN_NOTICE = (
+    "Reopening sets the GitHub status to Backlog. Hub keeps the original status "
+    "in its source snapshot. Restoring a different status requires a separate GitHub edit."
+)
+GITHUB_CLOSE_NOTICE = "Closing sets the GitHub status to Not planned. " + GITHUB_REOPEN_NOTICE
 _UNRESOLVED = {"in_flight", "acknowledged"}
 _FORBID = {
     ProtectionFlag.incomplete_read,
@@ -67,9 +72,22 @@ def _account(reader):
 
 def _require_github_status(raw, state):
     status = github_status(raw)
+    if status == "null":
+        raise OperationError("github_issue_status_null")
+    if status == "absent":
+        raise OperationError("github_issue_status_missing")
     if not github_status_allows(status, state):
         raise OperationError("github_issue_status_unsupported")
     return status
+
+
+def _github_status_notice(entry):
+    if entry["identity"]["provider"] == "github":
+        if "close" in entry["writes"]:
+            return GITHUB_CLOSE_NOTICE
+        if "reopen" in entry["writes"]:
+            return GITHUB_REOPEN_NOTICE
+    return None
 
 
 def _local_receipt(conn, journal, plan, item, local_id, *, require_backup=False):
@@ -204,6 +222,7 @@ class RemoteReconciliation:
         items = {item.issue_number: item for item in plan.items}
         local_entries = {row["number"]: row for row in local["manifest"]["items"]}
         entries = []
+        status_notice = None
         with self.hub.store._conn() as conn:
             for number in sorted(numbers):
                 if number not in items or (
@@ -246,8 +265,13 @@ class RemoteReconciliation:
                 marker = digest(
                     [plan_id, snapshot.snapshot_id, number, phase, entry.get("supersedes")]
                 )
+                notice = _github_status_notice(entry)
+                status_notice = notice or status_notice
+                comment = UNDO_TEXT if recovery else CLOSE_TEXT
+                if notice:
+                    comment = f"{comment}\n\n{notice}"
                 entry["comment"] = (
-                    f"{UNDO_TEXT if recovery else CLOSE_TEXT}\n\n<!-- adhd-hub:fbm:{marker} -->"
+                    f"{comment}\n\n<!-- adhd-hub:fbm:{marker} -->"
                     if ("undo_comment" if recovery else "comment") in entry["writes"]
                     else None
                 )
@@ -328,6 +352,7 @@ class RemoteReconciliation:
             "expected_reopen_count": sum("reopen" in row["writes"] for row in entries),
             "expected_comment_count": sum(row["comment"] is not None for row in entries),
             "items": entries,
+            **({"github_status_notice": status_notice} if status_notice else {}),
             **binding,
         }
 
@@ -478,6 +503,9 @@ class RemoteReconciliation:
             raise OperationError("remote_approval_lost")
         require_backup = False
         if not readback:
+            notice = _github_status_notice(entry)
+            if notice and op["manifest"].get("github_status_notice") != notice:
+                raise OperationError("remote_new_approval_required")
             _, policy = self.backlog.storage.policy(plan.project_slug)
             require_backup = self._require_backup(plan, op["phase"], policy)
             if op["manifest"]["require_backup"] != require_backup:
@@ -736,6 +764,8 @@ class RemoteReconciliation:
             result = {"snapshot_id": snapshot_id, "mutated": mutated, "state": snapshot.issue.state}
             if evidence:
                 result.update(intent=intent, observation=evidence)
+                if step == "reopen" and (notice := op["manifest"].get("github_status_notice")):
+                    result["github_status_notice"] = notice
             event = None
             if mutated or step == "postcheck" or (step == "precheck" and entry.get("refresh")):
                 local = self.journal.step(conn, entry["local_operation_id"], number, "verify")

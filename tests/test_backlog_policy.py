@@ -2,7 +2,16 @@ from __future__ import annotations
 
 import pytest
 from test_backlog import enabled_ai, issue, items, start_scan
-from test_backlog_migration import NUMBER, OPERATOR_KEY, _approve, _draft, _ok, _submit, _wait
+from test_backlog_migration import (
+    NUMBER,
+    OPERATOR_KEY,
+    _approve,
+    _draft,
+    _ok,
+    _steps,
+    _submit,
+    _wait,
+)
 from test_backlog_reconciliation import _approve_remote, _pending
 
 from adhd_hub.backlog.models import BacklogPolicy
@@ -305,10 +314,21 @@ def test_fresh_remote_approval_uses_current_policy_and_original_local_receipt(re
     assert manifest["remote_policy_revision"]
     assert manifest["items"][0]["local_operation_id"] == forge.local_op_id
     assert manifest["expected_comment_count"] == 0
+    assert ("github_status_notice" in manifest) == (forge.provider == "github")
     result = _wait(api, _ok(_approve_remote(api, pending)))
     assert result["status"] == "completed"
     assert [method for method, _ in forge.writes] == ["label", "close"]
     assert api.hub.store.get_thread(forge.thread_id).status == "open"
+    recovery = _ok(api.agent.post(f"{path}/items/{NUMBER}/reopen"))["action"]
+    rewind = recovery["payload"]["manifest"]
+    assert rewind["expected_comment_count"] == 0
+    assert ("github_status_notice" in rewind) == (forge.provider == "github")
+    result = _wait(api, _ok(_approve_remote(api, recovery)))
+    assert result["status"] == "completed"
+    assert _steps(result)["reopen"]["result"].get("github_status_notice") == rewind.get(
+        "github_status_notice"
+    )
+    assert [method for method, _ in forge.writes] == ["label", "close", "reopen", "unlabel"]
 
 
 def test_fresh_remote_approval_respects_new_protections(remote):

@@ -60,6 +60,10 @@ def _request(client, method, path, *, data=None, params=None, approval=None):
                 ". Hub cannot verify remote changes for this GitHub issue status. "
                 "This restriction applies only to remote writes."
             )
+        if detail == "github_issue_status_null":
+            error += ". Remote writes are paused for GitHub issues with a null status pending provider verification."
+        if detail == "github_issue_status_missing":
+            error += ". GitHub omitted the status field. Hub cannot verify remote changes for this issue."
         if approval and response.status_code == 403:
             error += ". Check the operator key and sign in again if needed."
         raise BacklogCliError(error, response.status_code)

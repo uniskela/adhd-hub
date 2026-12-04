@@ -93,12 +93,17 @@ def confirm(monkeypatch, *, slug="demo"):
 
 
 def test_approve_sends_reviewed_remote_counts(mock_hub, monkeypatch, capsys):
+    from adhd_hub.backlog.reconciliation import GITHUB_REOPEN_NOTICE
+
     confirm(monkeypatch)
 
     def handle(request):
         if request.method == "GET":
             assert request.url.path == "/api/pending-actions"
-            return httpx.Response(200, json=[ACTION])
+            payload = ACTION["payload"] | {
+                "manifest": MANIFEST | {"github_status_notice": GITHUB_REOPEN_NOTICE},
+            }
+            return httpx.Response(200, json=[ACTION | {"payload": payload}])
         assert request.url.path == "/api/pending-actions/action/approve"
         assert request.headers["x-hub-backlog-approval"] == KEY
         assert json.loads(request.content) == {
@@ -115,6 +120,7 @@ def test_approve_sends_reviewed_remote_counts(mock_hub, monkeypatch, capsys):
     result = capsys.readouterr()
     assert json.loads(result.out)["operation_id"] == "operation"
     assert '"expected_reopen_count": 1' in result.err
+    assert GITHUB_REOPEN_NOTICE in result.err
     assert KEY not in result.out + result.err
 
 

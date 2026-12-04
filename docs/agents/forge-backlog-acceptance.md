@@ -108,6 +108,28 @@ The previous run verified `Not planned` → `Backlog` on real GitHub. An
 `In progress` issue's full close, reopen and detach cycle has fixture
 coverage. The exact successor still needs real GitHub reacceptance.
 
+### R1c status evidence and temporary compatibility limit
+
+[Claude's transition matrix](https://github.com/uniskela/adhd-hub/issues/370#issuecomment-7402610482)
+directly observed `Backlog`, `Todo`, `In progress` and `In review` closing
+to `Not planned` and reopening to `Backlog` with FBM's payloads. This
+successor adds `Todo` to the approved open-status allowlist. `In review`
+remains outside the scope of this change.
+
+Explicit null lacks a controlled pre-close and post-close capture. The
+historical samples and documentation suggest that GitHub assigns a status
+on close and that the prior null cannot be restored. They do not establish
+the exact transition with FBM's payload. New GitHub remote writes fail closed
+for explicit null and missing status with distinct errors. Eligible local
+work remains available. Enabling null requires separate verification with
+an authorized disposable legacy repository that still has null-status items.
+
+GitHub close and reopen approvals include a hashed status disclosure.
+The reversal records the disclosure in the Hub, and includes it in the
+existing reversal comment when enabled. Original raw snapshots remain
+available. A prior approval without the disclosure cannot dispatch new
+GitHub writes. Existing evidence-only readback remains available.
+
 ### GitHub scan-budget assessment
 
 Listing and enrichment have separate limits. The GitHub list uses 100

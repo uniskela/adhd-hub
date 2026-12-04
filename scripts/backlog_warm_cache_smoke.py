@@ -25,7 +25,7 @@ from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = "5351344"
-SHELL_CACHE = "adhd-hub-shell-v62"
+SHELL_CACHE = "adhd-hub-shell-v63"
 
 
 def _git_show(path: str) -> str:

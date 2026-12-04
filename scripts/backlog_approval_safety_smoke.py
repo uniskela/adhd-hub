@@ -20,6 +20,7 @@ from urllib.request import urlopen
 
 from playwright.sync_api import expect, sync_playwright
 
+from adhd_hub.backlog.reconciliation import GITHUB_CLOSE_NOTICE
 from adhd_hub.backlog.scanner import digest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,6 +42,8 @@ def approval_fixture(phase, plan_id, project_slug, version, numbers, provider="g
         manifest["items"].append(item)
     if phase == "remote":
         manifest.update(expected_close_count=len(numbers), expected_comment_count=len(numbers))
+        if provider == "github":
+            manifest["github_status_notice"] = GITHUB_CLOSE_NOTICE
     return manifest
 
 
@@ -121,6 +124,7 @@ def main() -> int:
                     "hold": False,
                     "preview_delay_ms": 0,
                     "preview_queue": [],
+                    "reject_remote": True,
                 }
                 rows = [
                     {
@@ -158,10 +162,14 @@ def main() -> int:
                         "items": rows,
                     }
 
-                def get_manifest(phase):
-                    return approval_fixture(
-                        phase, "demo-plan", "fixture-project", record["revision"], range(1, 9)
+                def get_manifest(phase, numbers=range(1, 9)):
+                    manifest = approval_fixture(
+                        phase, "demo-plan", "fixture-project", record["revision"], numbers,
                     )
+                    if phase == "remote":
+                        local = get_manifest("local")
+                        manifest.update(scan_id=local["scan_id"], policy_hash=local["policy_hash"])
+                    return manifest
 
                 def reply_submit(route, phase):
                     route.fulfill(json=pending_fixture(get_manifest(phase)))
@@ -204,12 +212,12 @@ def main() -> int:
                         route.fulfill(json=plan())
                     elif path == "backlog/plans/demo-plan/preview":
                         phase = (payload or {}).get("phase")
-                        if phase == "remote":
+                        if phase == "remote" and record["reject_remote"]:
                             route.fulfill(status=409, json={"detail": "remote preview rejected fixture"})
                             return
 
                         def fulfill_preview():
-                            manifest = get_manifest(phase)
+                            manifest = get_manifest(phase, payload.get("issue_numbers", range(1, 9)))
                             route.fulfill(json=manifest | {"schema_version": 1, "approval_hash": digest(manifest)})
 
                         delay = record["preview_delay_ms"]
@@ -381,6 +389,13 @@ def main() -> int:
                 print("FAILED_REMOTE_PREVIEW", json.dumps(remote), flush=True)
                 assert not remote["approve_enabled"]
                 assert not remote["renders_old_hash"]
+
+                record["reject_remote"] = False
+                choose("progress")
+                page.locator("#btn-backlog-preview-remote").click()
+                expect(page.locator("#backlog-closure-body")).to_contain_text(GITHUB_CLOSE_NOTICE)
+                expect(page.locator("#btn-backlog-approve-remote")).to_be_enabled()
+                print("GITHUB_STATUS_DISCLOSURE visible before remote approval", flush=True)
 
                 # Desktop sizing check
                 page.set_viewport_size({"width": 1280, "height": 900})

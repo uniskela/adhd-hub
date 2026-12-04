@@ -195,6 +195,10 @@ Preview `POST /api/backlog/plans/{plan_id}/items/{number}/reopen?preview_only=tr
 The preview compares the current source with the last verified checkpoint.
 Depending on the journal, it can reopen the issue, remove the label this
 operation added, and post a fixed correction if it posted a migration comment.
+For GitHub, the preview and approval identify that reopening sets the status
+to `Backlog`. The original status is retained in the Hub snapshot. Restoring a
+different status requires a separate GitHub edit. The Hub reversal record and
+the reversal comment, when enabled, carry the same disclosure.
 Submit without `preview_only`, then approve with the same remote confirmation
 fields plus the exact `expected_reopen_count` from the preview. The association,
 snapshots, comments already on the forge, and Hub progress are preserved.
@@ -229,21 +233,26 @@ accept a mutation racing with a concurrent edit. Readback may detect the
 conflict after a write lands. GitHub writes have no atomic compare-and-swap
 guarantee.
 
-For GitHub issues that expose a status, FBM supports closing `Backlog` (2) or
-`In progress` (4) to `Not planned` (6). Reopening a migrated issue moves it
-to `Backlog`, including issues that were originally `In progress`. FBM
-retains the original status in the snapshot but does not restore it on GitHub.
-An absent status field can remain absent and an explicit JSON `null` can
-remain null. A change between those forms or between either form and an
-object requires review.
+The GitHub sandbox verified `Backlog` (2), `Todo` (3), and `In progress` (4)
+closing to `Not planned` (6) and reopening to `Backlog`. The approval
+preview discloses those effects before any remote write. Obtain a fresh
+preview for a GitHub close or reopen reviewed before the status disclosure
+was added. A queued legacy approval cannot dispatch a new write without it.
 
-`github_issue_status_unsupported` means Hub cannot verify remote changes for
-the issue's reported status. This includes `Todo` (3), whose close transition
-still needs sandbox evidence, along with unknown and malformed values. Remote
-preview and execution check eligibility before label, comment, close or
-recovery writes. Eligible local migration can still proceed. Unrelated
-metadata changes and missing attribution after a lost response still require
-review.
+The remote phase temporarily blocks explicit JSON `null`
+(`github_issue_status_null`) pending direct legacy-repository verification.
+GitHub's documented behaviour and historical issues suggest that closing
+assigns a status. The sandbox could not reproduce this transition with a
+known null starting state, and GitHub does not allow clearing a status back
+to null. A missing status field is distinct (`github_issue_status_missing`)
+and also blocks new remote writes. Already dispatched legacy operations can
+still be verified from exact evidence with the field absent on both sides.
+
+Other unsupported statuses, including `In review`, and malformed values
+return `github_issue_status_unsupported`. The gates apply before label,
+comment, close or recovery writes. Eligible local migration can still
+proceed. Unrelated metadata changes and missing attribution after a lost
+response still require review.
 
 Compatible events and permission fields vary across Gitea versions.
 Detail-read and recovery behaviour were verified on a disposable Gitea 1.22.6

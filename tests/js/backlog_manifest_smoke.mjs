@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
   createConfirmationSnapshot,
+  renderPreviewSummary,
   submittedActionMatchesSnapshot,
 } from "../../src/adhd_hub/ui/js/backlog-core.js";
 
@@ -133,4 +134,18 @@ assert(unicodeSnapshot, "canonical SHA-256 handles non-ASCII strings");
 const reordered = structuredClone(unicodePreview);
 reordered.items[0].fields.next_steps.reverse();
 assert(!submittedActionMatchesSnapshot(action(reordered), unicodeSnapshot), "array ordering remains part of the approval");
+
+const notice = "Closing sets the GitHub status to Not planned. Reopening sets the GitHub status to Backlog.";
+const disclosed = signed({ ...fixtures.github.remote, github_status_notice: notice });
+const disclosedSnapshot = createConfirmationSnapshot({ ...context(disclosed), preview: disclosed });
+assert(disclosedSnapshot && submittedActionMatchesSnapshot(action(disclosed), disclosedSnapshot));
+assert(renderPreviewSummary(disclosedSnapshot.manifest, "remote").includes(notice));
+for (const value of [undefined, "Different status disclosure", null]) {
+  const tampered = replace(disclosed, ["github_status_notice"], value);
+  assert(!createConfirmationSnapshot({ ...context(disclosed), preview: tampered }));
+  assert(!submittedActionMatchesSnapshot(action(tampered), disclosedSnapshot));
+  assertions += 2;
+}
+const wrongProvider = signed({ ...fixtures.gitea.remote, github_status_notice: notice });
+assert(!createConfirmationSnapshot({ ...context(wrongProvider), preview: wrongProvider }));
 console.log(`backlog_manifest_smoke: ok (${assertions} mutation assertions)`);

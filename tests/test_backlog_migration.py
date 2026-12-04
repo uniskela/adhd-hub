@@ -50,6 +50,7 @@ def sandbox(request, tmp_path, monkeypatch):
     )
     save_forge_config(tmp_path, cfg)
     state = SimpleNamespace(
+        provider=provider,
         calls=[],
         comment_requests=0,
         drift_at=None,

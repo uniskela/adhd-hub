@@ -487,6 +487,7 @@ export function renderPreviewSummary(preview, phase = "local", { collapseAfter =
         : "";
   return `<div class="backlog-preview">
     <p>${escapeHtml(calmCopy(body))}</p>
+    ${preview.github_status_notice ? `<p>${escapeHtml(preview.github_status_notice)}</p>` : ""}
     <p class="hint">Approval hash <code>${escapeHtml(preview.approval_hash || "")}</code></p>
     ${list}
   </div>`;
@@ -679,7 +680,11 @@ const remoteManifest = {
   expected_reopen_count: count,
   items: list((value) => matchesShape(value, remoteItem, remoteRefresh), 25),
 };
-const remotePolicy = { remote_policy_revision: nullable(id), remote_policy_hash: hash };
+const remotePolicy = {
+  remote_policy_revision: nullable(id),
+  remote_policy_hash: hash,
+  github_status_notice: shortText(300, 1),
+};
 
 function validManifest(manifest) {
   const remote = manifest?.phase === "remote";
@@ -698,7 +703,8 @@ function validManifest(manifest) {
         (!item.create || (item.number === item.root && item.fingerprint === null));
     });
   }
-  return Object.hasOwn(manifest, "remote_policy_revision") === Object.hasOwn(manifest, "remote_policy_hash") &&
+  return (!Object.hasOwn(manifest, "github_status_notice") || manifest.repository.provider === "github") &&
+    Object.hasOwn(manifest, "remote_policy_revision") === Object.hasOwn(manifest, "remote_policy_hash") &&
     (manifest.refresh_reason === null || items.size === 1) &&
     manifest.expected_close_count === items.size &&
     manifest.expected_comment_count === manifest.items.filter((item) => item.comment !== null).length &&

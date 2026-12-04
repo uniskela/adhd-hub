@@ -22,14 +22,14 @@ _EVENT_NAMES = {
     "close": {"close", "closed"},
     "reopen": {"reopen", "reopened"},
 }
-# Todo was observed on open issues, but its close transition has no sandbox evidence.
+# Exact planning statuses verified with FBM's close and reopen payloads.
 _GITHUB_STATUS = {
     2: {"category": "backlog", "id": 2, "name": "Backlog"},
+    3: {"category": "planned", "id": 3, "name": "Todo"},
     4: {"category": "started", "id": 4, "name": "In progress"},
     6: {"category": "not_planned", "id": 6, "name": "Not planned"},
 }
-_GITHUB_OPEN = {"backlog", "started"}
-_GITHUB_STATUSLESS = {"absent", "null"}
+_GITHUB_OPEN = {"backlog", "planned", "started"}
 
 
 def _attributed(row, account, *, require_id):
@@ -72,7 +72,7 @@ def github_status(raw):
 
 def github_status_allows(status, state):
     allowed = _GITHUB_OPEN if state == "open" else {"not_planned"}
-    return status in allowed or status in _GITHUB_STATUSLESS
+    return status in allowed
 
 
 def _github_status_changed(before, after):
@@ -83,7 +83,8 @@ def _github_status_changed(before, after):
 
 def _github_status_matches(before, after, step):
     left, right = github_status(before.raw), github_status(after.raw)
-    if left in _GITHUB_STATUSLESS:
+    if left == "absent":
+        # Retain readback of legacy writes with exact absence on both sides.
         return left == right
     if step == "close":
         return left in _GITHUB_OPEN and right == "not_planned"
