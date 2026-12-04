@@ -306,7 +306,8 @@ def _retry(client, args):
 
 def _readback_only(operation):
     return bool(operation.get("readback_only")) or any(
-        step.get("last_error_code") == "remote_outcome_unresolved" for step in operation["steps"]
+        step.get("last_error_code") == "remote_outcome_unresolved"
+        for step in operation.get("steps", ())
     )
 
 
