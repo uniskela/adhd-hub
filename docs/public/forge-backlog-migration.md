@@ -179,8 +179,11 @@ or unresolved remote effect prevents re-approval this way.
 | `externally_modified` | The read shows a change outside the approved write. Delivery remains unresolved, even when the target state is visible. |
 | `ambiguous` | The available evidence establishes neither delivery nor rejection. The existing reopen and detach guards still apply. |
 
-Each readback preserves the original intent and appends a dated activity
-record. A completed readback can leave an operation partially applied with
+Each separately requested readback that reaches a verdict preserves the
+original intent and appends a dated activity record, even when the captured
+snapshot and verdict are unchanged. Replaying the same observation within
+one attempt reuses its event. A completed readback can leave an operation
+partially applied with
 `remote_new_approval_required` for a later step. The current CLI supports
 reviewing and reversing verified forward effects with a separately approved
 reopen manifest. It has no override for unresolved delivery and cannot
@@ -226,11 +229,21 @@ accept a mutation racing with a concurrent edit. Readback may detect the
 conflict after a write lands. GitHub writes have no atomic compare-and-swap
 guarantee.
 
-For GitHub state changes, reconciliation recognises the recorded derived
-`Backlog` → `Not planned` status pair and its inverse, and supports issues
-without a status field. Unexpected status changes and missing attribution after
-a lost response still require review. The reverse status transition currently
-has fixture coverage pending GitHub sandbox reacceptance.
+For GitHub issues that expose a status, FBM supports closing `Backlog` (2) or
+`In progress` (4) to `Not planned` (6). Reopening a migrated issue moves it
+to `Backlog`, including issues that were originally `In progress`. FBM
+retains the original status in the snapshot but does not restore it on GitHub.
+An absent status field can remain absent and an explicit JSON `null` can
+remain null. A change between those forms or between either form and an
+object requires review.
+
+`github_issue_status_unsupported` means Hub cannot verify remote changes for
+the issue's reported status. This includes `Todo` (3), whose close transition
+still needs sandbox evidence, along with unknown and malformed values. Remote
+preview and execution check eligibility before label, comment, close or
+recovery writes. Eligible local migration can still proceed. Unrelated
+metadata changes and missing attribution after a lost response still require
+review.
 
 Compatible events and permission fields vary across Gitea versions.
 Detail-read and recovery behaviour were verified on a disposable Gitea 1.22.6

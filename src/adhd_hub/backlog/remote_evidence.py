@@ -22,9 +22,14 @@ _EVENT_NAMES = {
     "close": {"close", "closed"},
     "reopen": {"reopen", "reopened"},
 }
-# The GitHub sandbox returned these exact derived status values for an issue close.
-_GITHUB_BACKLOG = {"category": "backlog", "id": 2, "name": "Backlog"}
-_GITHUB_NOT_PLANNED = {"category": "not_planned", "id": 6, "name": "Not planned"}
+# Todo was observed on open issues, but its close transition has no sandbox evidence.
+_GITHUB_STATUS = {
+    2: {"category": "backlog", "id": 2, "name": "Backlog"},
+    4: {"category": "started", "id": 4, "name": "In progress"},
+    6: {"category": "not_planned", "id": 6, "name": "Not planned"},
+}
+_GITHUB_OPEN = {"backlog", "started"}
+_GITHUB_STATUSLESS = {"absent", "null"}
 
 
 def _attributed(row, account, *, require_id):
@@ -52,34 +57,49 @@ def _github_state_step(before, step):
     return before.issue.identity.provider == "github" and step in {"close", "reopen"}
 
 
+def github_status(raw):
+    if "status" not in raw:
+        return "absent"
+    value = raw["status"]
+    if value is None:
+        return "null"
+    if isinstance(value, dict) and type(value.get("id")) is int:
+        expected = _GITHUB_STATUS.get(value["id"])
+        if expected == value:
+            return expected["category"]
+    return "unsupported"
+
+
+def github_status_allows(status, state):
+    allowed = _GITHUB_OPEN if state == "open" else {"not_planned"}
+    return status in allowed or status in _GITHUB_STATUSLESS
+
+
+def _github_status_changed(before, after):
+    return ("status" in before.raw) != ("status" in after.raw) or (
+        digest(before.raw.get("status")) != digest(after.raw.get("status"))
+    )
+
+
 def _github_status_matches(before, after, step):
-    if "status" not in before.raw and "status" not in after.raw:
-        return True
-    left, right = before.raw.get("status"), after.raw.get("status")
-    for value in (left, right):
-        if (
-            not isinstance(value, dict)
-            or set(value) != {"category", "id", "name"}
-            or type(value["id"]) is not int
-            or not 0 < value["id"] < 2**63
-            or not isinstance(value["category"], str)
-            or not value["category"].strip()
-            or not isinstance(value["name"], str)
-            or not value["name"].strip()
-        ):
-            return False
-    pair = (_GITHUB_BACKLOG, _GITHUB_NOT_PLANNED)
-    return left == right or (left, right) == (pair if step == "close" else pair[::-1])
+    left, right = github_status(before.raw), github_status(after.raw)
+    if left in _GITHUB_STATUSLESS:
+        return left == right
+    if step == "close":
+        return left in _GITHUB_OPEN and right == "not_planned"
+    return left == "not_planned" and right == "backlog"
 
 
 def _other_issue_changes(before, after, step):
     ignored = {"updated_at"} | _CHANGED_FIELDS[step]
     if _github_state_step(before, step):
         ignored.add("status")
+    elif before.issue.identity.provider == "github" and _github_status_changed(before, after):
+        return True
     return _stable_issue(before, ignored, step) != _stable_issue(after, ignored, step)
 
 
-def has_conflicting_changes(before, after, step, actor):
+def has_conflicting_changes(before, after, step, entry, actor):
     """Identify independent changes in complete evidence without inferring delivery."""
     if not after.complete or before.issue.identity != after.issue.identity:
         return False
@@ -90,6 +110,29 @@ def has_conflicting_changes(before, after, step, actor):
         return True
     if step in {"close", "reopen", "label", "unlabel"} and before.comments != after.comments:
         return True
+    if step in {"comment", "undo_comment"}:
+        old_ids = {row["id"] for row in before.comments}
+        added = [row for key, row in comments.items() if key not in old_ids]
+        if len(added) > 1 or any(
+            row.get("body") != entry["comment"]
+            or (_login(row) and not _attributed(row, actor, require_id=False))
+            for row in added
+        ):
+            return True
+    if step in {"label", "unlabel"}:
+        def unrelated_labels(snapshot):
+            rows = snapshot.raw.get("labels", [])
+            if not isinstance(rows, list):
+                return None
+            return Counter(
+                digest(row)
+                for row in rows
+                if not isinstance(row, dict)
+                or (row.get("name"), row.get("id")) != (entry["label"], entry["label_id"])
+            )
+
+        if unrelated_labels(before) != unrelated_labels(after):
+            return True
     old = Counter(digest(row) for row in before.timeline)
     for event in after.timeline:
         key = digest(event)
@@ -114,6 +157,7 @@ def same_source(before: Snapshot, after: Snapshot) -> bool:
         and before.repository_id == after.repository_id
         and before.issue.identity == after.issue.identity
         and before.raw == after.raw
+        and (before.issue.identity.provider != "github" or not _github_status_changed(before, after))
         and before.comments == after.comments
         and before.timeline == after.timeline
     )

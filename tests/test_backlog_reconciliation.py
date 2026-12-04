@@ -27,6 +27,7 @@ pytest_plugins = ["test_backlog_migration"]
 OPERATOR = {"x-hub-backlog-approval": OPERATOR_KEY}
 SELECTION = {"phase": "remote", "issue_numbers": [NUMBER]}
 ACTOR = "forge-operator"
+_MISSING_STATUS = object()
 
 
 @pytest.fixture
@@ -34,9 +35,9 @@ def remote(sandbox, monkeypatch):
     return _prepare_remote(sandbox, monkeypatch)
 
 
-def _prepare_remote(sandbox, monkeypatch, *, initial_status=None):
+def _prepare_remote(sandbox, monkeypatch, *, initial_status=_MISSING_STATUS):
     api, state, start = sandbox
-    if initial_status is not None:
+    if initial_status is not _MISSING_STATUS:
         state.issue["status"] = initial_status
     path, _ = _draft(api)
     applied = _wait(api, _ok(_approve(api, _submit(api, path))))
@@ -938,28 +939,35 @@ def test_verified_recovery_is_bound_to_its_migration_cycle(remote):
 
 
 GITHUB_BACKLOG = {"category": "backlog", "id": 2, "name": "Backlog"}
+GITHUB_IN_PROGRESS = {"category": "started", "id": 4, "name": "In progress"}
+GITHUB_TODO = {"category": "planned", "id": 3, "name": "Todo"}
 GITHUB_NOT_PLANNED = {"category": "not_planned", "id": 6, "name": "Not planned"}
 
 
+@pytest.mark.parametrize("sandbox", ["github"], indirect=True)
 @pytest.mark.parametrize("delivery", ["acknowledged", "lost_ack", "late_event"])
-def test_github_recorded_status_transition_allows_close_reopen_and_detach(sandbox, monkeypatch, delivery):
-    api, state, path, _ = _prepare_remote(sandbox, monkeypatch, initial_status=GITHUB_BACKLOG)
-    if state.provider != "github":
-        pytest.skip("GitHub-derived status fixture")
+@pytest.mark.parametrize("initial_status", [GITHUB_BACKLOG, GITHUB_IN_PROGRESS, None])
+def test_github_recorded_status_transition_allows_close_reopen_and_detach(
+    sandbox, monkeypatch, delivery, initial_status,
+):
+    api, state, path, _ = _prepare_remote(sandbox, monkeypatch, initial_status=initial_status)
 
     withheld = []
 
     def close(boundary, req):
         if boundary == "after":
-            state.issue["status"] = GITHUB_NOT_PLANNED
+            state.issue["status"] = GITHUB_NOT_PLANNED if initial_status else None
             if delivery == "late_event":
                 withheld.append(state.timeline.pop())
             if delivery != "acknowledged":
                 raise httpx.ReadTimeout("fixture acknowledgement lost", request=req)
 
-    def reopen(boundary, _):
+    def reopen(boundary, req):
         if boundary == "after":
-            state.issue["status"] = GITHUB_BACKLOG
+            state.issue["status"] = GITHUB_BACKLOG if initial_status else None
+            state.issue["state_reason"] = "reopened"
+            if delivery == "lost_ack":
+                raise httpx.ReadTimeout("fixture reopen acknowledgement lost", request=req)
 
     state.hooks |= {"close": close, "reopen": reopen}
     closed = _wait(api, _ok(_approve_remote(api, _pending(api, path))))
@@ -971,14 +979,16 @@ def test_github_recorded_status_transition_allows_close_reopen_and_detach(sandbo
     action = _ok(api.agent.post(f"{path}/items/{NUMBER}/reopen"))["action"]
     assert _wait(api, _ok(_approve_remote(api, action)))["status"] == "completed"
     _detach_after_recovery(api, path)
+    assert state.issue["status"] == (GITHUB_BACKLOG if initial_status else None)
     assert _actions(state) == ["label", "comment", "close", "reopen", "unlabel", "undo_comment"]
 
 
+@pytest.mark.parametrize("sandbox", ["github"], indirect=True)
 @pytest.mark.parametrize("legacy_journal", [False, True])
-def test_retry_resolves_late_evidence_without_continuing_approved_writes(remote, legacy_journal):
-    api, state, path, start = remote
-    if state.provider != "github":
-        pytest.skip("GitHub event fixture")
+def test_retry_resolves_late_evidence_without_continuing_approved_writes(
+    sandbox, monkeypatch, legacy_journal,
+):
+    api, state, path, start = _prepare_remote(sandbox, monkeypatch)
     withheld = []
 
     def lose_label_response(boundary, req):
@@ -1013,6 +1023,7 @@ def test_retry_resolves_late_evidence_without_continuing_approved_writes(remote,
     assert _retry(api, path, first["id"]).status_code == 409
 
 
+@pytest.mark.parametrize("sandbox", ["github"], indirect=True)
 @pytest.mark.parametrize(
     ("delta", "outcome"),
     [
@@ -1028,9 +1039,6 @@ def test_retry_resolves_late_evidence_without_continuing_approved_writes(remote,
 )
 def test_github_status_validation_preserves_strict_source_checks(sandbox, monkeypatch, delta, outcome):
     api, state, path, _ = _prepare_remote(sandbox, monkeypatch, initial_status=GITHUB_BACKLOG)
-    if state.provider != "github":
-        pytest.skip("GitHub-derived status fixture")
-
     def change(boundary, _):
         if boundary == "after":
             state.issue.update(status=GITHUB_NOT_PLANNED)
@@ -1062,10 +1070,9 @@ def test_unexpected_status_appearance_is_never_ignored(remote, write_step):
     assert _steps(operation)[write_step]["result"]["observation"]["outcome"] == expected
 
 
-def test_evidence_only_retry_is_operator_gated_serialized_and_restart_safe(remote, monkeypatch):
-    api, state, path, start = remote
-    if state.provider != "github":
-        pytest.skip("GitHub event fixture")
+@pytest.mark.parametrize("sandbox", ["github"], indirect=True)
+def test_evidence_only_retry_is_operator_gated_serialized_and_restart_safe(sandbox, monkeypatch):
+    api, state, path, start = _prepare_remote(sandbox, monkeypatch)
     runner = api.hub.backlog.migration
     withheld = []
 
@@ -1136,3 +1143,152 @@ def test_evidence_only_retry_is_operator_gated_serialized_and_restart_safe(remot
     state.issue["title"] = "Edited after the recovery preview"
     assert _approve_remote(restarted, action).json()["detail"] == "recovery_source_changed"
     assert _actions(state) == ["label"]
+
+
+@pytest.mark.parametrize("sandbox", ["github"], indirect=True)
+@pytest.mark.parametrize("status", [
+    GITHUB_TODO,
+    {"category": "backlog", "id": 20, "name": "Backlog"},
+    {"category": "started", "id": 4.0, "name": "In progress"},
+    GITHUB_NOT_PLANNED,
+    "Backlog",
+    ["Backlog"],
+])
+def test_github_unsupported_status_blocks_preview_and_submit_after_local_apply(
+    sandbox, monkeypatch, status,
+):
+    api, state, path, _ = _prepare_remote(sandbox, monkeypatch, initial_status=status)
+    assert state.local_op_id
+    for endpoint in ("preview", "submit"):
+        result = api.agent.post(f"{path}/{endpoint}", json=SELECTION)
+        assert (result.status_code, result.json().get("detail")) == (
+            409, "github_issue_status_unsupported",
+        )
+    assert not state.writes
+
+
+@pytest.mark.parametrize("sandbox", ["github"], indirect=True)
+def test_github_live_unsupported_status_blocks_approval_and_queued_worker(sandbox, monkeypatch):
+    api, state, path, _ = _prepare_remote(sandbox, monkeypatch, initial_status=GITHUB_BACKLOG)
+    action = _pending(api, path)
+    state.issue["status"] = GITHUB_TODO
+    preview = api.agent.post(f"{path}/preview", json=SELECTION)
+    assert preview.json().get("detail") == "github_issue_status_unsupported"
+    assert _approve_remote(api, action).json().get("detail") == "github_issue_status_unsupported"
+    state.issue["status"] = GITHUB_BACKLOG
+
+    runner = api.hub.backlog.migration
+    monkeypatch.setattr(runner, "_enqueue", lambda _: {})
+    op_id = _ok(_approve_remote(api, action))["operation_id"]
+    state.issue["status"] = GITHUB_TODO
+    runner.run(op_id)
+    operation = _ok(api.agent.get(f"/api/backlog/operations/{op_id}"))
+    assert _steps(operation)["precheck"]["last_error_code"] == "github_issue_status_unsupported"
+    assert not state.writes
+
+
+@pytest.mark.parametrize("sandbox", ["github"], indirect=True)
+def test_identical_readbacks_append_attempt_and_outcome_bound_audit_events(sandbox, monkeypatch):
+    from adhd_hub.backlog import reconciliation
+    from adhd_hub.backlog.snapshots import load_snapshot
+
+    api, state, path, _ = _prepare_remote(sandbox, monkeypatch)
+    # Simulate upgrading a matcher that could not verify the already-captured provider evidence.
+    matcher = reconciliation.matches_write
+    monkeypatch.setattr(reconciliation, "matches_write", lambda *_, **__: False)
+    first = _wait(api, _ok(_approve_remote(api, _pending(api, path))))
+    op_id = first["id"]
+    second = _wait(api, _ok(_retry(api, path, op_id), 202))
+    monkeypatch.setattr(reconciliation, "matches_write", matcher)
+    third = _wait(api, _ok(_retry(api, path, op_id), 202))
+    steps = [_steps(operation)["label"] for operation in (first, second, third)]
+    observations = [row["result"]["observation"] for row in steps]
+
+    assert _actions(state) == ["label"]
+    assert [row["attempts"] for row in steps] == [1, 2, 3]
+    assert len({obs["snapshot_id"] for obs in observations}) == 1
+    assert len({obs["event_id"] for obs in observations}) == 3
+    assert [obs["outcome"] for obs in observations] == ["ambiguous", "ambiguous", "verified_applied"]
+    intent = steps[-1]["result"]["intent"]
+    assert intent == {key: steps[0]["result"][key] for key in ("before", "delivery")}
+
+    runner = api.hub.backlog.migration
+    op = runner.journal.read(op_id)
+    with runner.journal.write() as conn:
+        for obs in observations:
+            row = conn.execute("SELECT metadata FROM activity_events WHERE id=?", (obs["event_id"],))
+            assert json.loads(row.fetchone()["metadata"])["status"] == obs["outcome"]
+        final = observations[-1]
+        snapshot = load_snapshot(conn, final["snapshot_id"])
+        replay = runner.remote._record_observation(
+            conn, op, NUMBER, "label", snapshot, intent, "verified_applied",
+        )
+        assert replay == final
+        assert conn.execute(
+            "SELECT COUNT(*) FROM activity_events WHERE event_type='backlog.remote_outcome_observed'",
+        ).fetchone()[0] == 3
+
+
+@pytest.mark.parametrize("sandbox", ["github"], indirect=True)
+@pytest.mark.parametrize("current_status", [_MISSING_STATUS, GITHUB_NOT_PLANNED])
+def test_github_explicit_null_cannot_transition_to_another_status_shape(
+    sandbox, monkeypatch, current_status,
+):
+    api, state, path, _ = _prepare_remote(sandbox, monkeypatch, initial_status=None)
+
+    def close(boundary, _):
+        if boundary == "after":
+            if current_status is _MISSING_STATUS:
+                del state.issue["status"]
+            else:
+                state.issue["status"] = current_status
+
+    state.hooks["close"] = close
+    operation = _wait(api, _ok(_approve_remote(api, _pending(api, path))))
+    assert _steps(operation)["close"]["last_error_code"] == "remote_outcome_unresolved"
+
+
+@pytest.mark.parametrize("write_step", ["label", "comment"])
+def test_unexpected_label_or_comment_is_reported_as_externally_modified(remote, write_step):
+    api, state, path, _ = remote
+
+    def add_outside_change(boundary, _):
+        if boundary == "after" and write_step == "label":
+            state.issue["labels"].append({"id": 72, "name": "outside"})
+        if boundary == "after" and write_step == "comment":
+            state.comments.append({"id": 999, "body": "Concurrent comment", "user": {"login": "other"}})
+            state.issue["comments"] = len(state.comments)
+
+    state.hooks[write_step] = add_outside_change
+    operation = _wait(api, _ok(_approve_remote(api, _pending(api, path))))
+    result = _steps(operation)[write_step]
+    assert result["last_error_code"] == "remote_outcome_unresolved"
+    assert result["result"]["observation"]["outcome"] == "externally_modified"
+    assert "close" not in _actions(state)
+
+
+@pytest.mark.parametrize("sandbox", ["github"], indirect=True)
+def test_github_malformed_status_at_immediate_prewrite_check_sends_zero_writes(
+    sandbox, monkeypatch,
+):
+    api, state, path, _ = _prepare_remote(sandbox, monkeypatch, initial_status=GITHUB_IN_PROGRESS)
+    remote = api.hub.backlog.migration.remote
+    write = remote._write
+
+    def drift(*args, **kwargs):
+        # Python considers 4.0 equal to 4 in a raw dict comparison.
+        state.issue["status"] = GITHUB_IN_PROGRESS | {"id": 4.0}
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(remote, "_write", drift)
+    operation = _wait(api, _ok(_approve_remote(api, _pending(api, path))))
+    assert _steps(operation)["label"]["last_error_code"] == "github_issue_status_unsupported"
+    assert not state.writes
+
+
+@pytest.mark.parametrize("sandbox", ["gitea"], indirect=True)
+def test_gitea_reconciliation_keeps_its_own_status_contract(sandbox, monkeypatch):
+    api, state, path, _ = _prepare_remote(sandbox, monkeypatch, initial_status=GITHUB_TODO)
+    operation = _wait(api, _ok(_approve_remote(api, _pending(api, path))))
+    assert operation["status"] == "completed"
+    assert state.issue["status"] == GITHUB_TODO

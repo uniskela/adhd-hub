@@ -410,3 +410,13 @@ def test_policy_edit_previews_then_saves_with_operator_confirmation(
     assert json.loads(result.out)["health"]["open_adhd_issue_threshold"] == 12
     assert KEY not in result.out + result.err
     assert calls == ["GET", "GET", "GET", "PUT"]
+
+
+def test_remote_preview_explains_unsupported_github_status(mock_hub, capsys):
+    def handle(request):
+        assert request.url.path == "/api/backlog/plans/plan/preview"
+        return httpx.Response(409, json={"detail": "github_issue_status_unsupported"})
+
+    mock_hub(handle)
+    assert run("apply", "plan", "--remote", "--issue", "7") == 1
+    assert "cannot verify remote changes for this GitHub issue status" in capsys.readouterr().err

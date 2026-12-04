@@ -12,7 +12,13 @@ from adhd_hub.backlog.journal import ACTIVE, OperationError
 from adhd_hub.backlog.local_apply import verify_local
 from adhd_hub.backlog.migration_events import record_event
 from adhd_hub.backlog.models import MAX_REMOTE_ITEMS, MIGRATION_LABEL, Disposition, ProtectionFlag
-from adhd_hub.backlog.remote_evidence import has_conflicting_changes, matches_write, same_source
+from adhd_hub.backlog.remote_evidence import (
+    github_status,
+    github_status_allows,
+    has_conflicting_changes,
+    matches_write,
+    same_source,
+)
 from adhd_hub.backlog.remote_forge import RemoteForge, RemoteWriteError
 from adhd_hub.backlog.scanner import ForgeReader, ScanReadError, _login, _remote_id, digest
 from adhd_hub.backlog.snapshots import (
@@ -57,6 +63,13 @@ def _account(reader):
     if not login or not account_id:
         raise OperationError("forge_account_unknown")
     return {"id": account_id, "login": login}
+
+
+def _require_github_status(raw, state):
+    status = github_status(raw)
+    if not github_status_allows(status, state):
+        raise OperationError("github_issue_status_unsupported")
+    return status
 
 
 def _local_receipt(conn, journal, plan, item, local_id, *, require_backup=False):
@@ -272,6 +285,12 @@ class RemoteReconciliation:
                                 actor,
                                 local_entries[entry["number"]]["flags"],
                             )
+                        if forge.github:
+                            status = _require_github_status(before.raw, "open")
+                            if refresh is None:
+                                live = _require_github_status(reader.issue(entry["number"]), "open")
+                                if live != status:
+                                    raise OperationError("remote_source_changed")
                         if label.casefold() in before.issue.labels:
                             if not self._has_label(before, label, label_id):
                                 raise OperationError("remote_label_changed")
@@ -285,6 +304,8 @@ class RemoteReconciliation:
                         with self.hub.store._conn() as conn:
                             expected = self._load(conn, entry["baseline"])
                         current = capture_snapshot(reader, scan, entry["number"], None, strict=True)
+                        if forge.github:
+                            _require_github_status(current.raw, current.issue.state)
                         if not same_source(expected, current):
                             raise OperationError("recovery_source_changed")
                         self._ensure_capacity(current, entry, recovery=True)
@@ -517,6 +538,8 @@ class RemoteReconciliation:
             if actor != op["manifest"]["actor"]:
                 raise OperationError("forge_account_changed")
             current = capture_snapshot(reader, current_scan, number, None, strict=True)
+            if forge.github and not readback and (step == "precheck" or step in entry["writes"]):
+                _require_github_status(current.raw, current.issue.state)
             if step == "precheck":
                 self._ensure_capacity(current, entry, recovery=op["phase"] == "reopen")
             if step == "precheck" and entry.get("refresh"):
@@ -554,9 +577,10 @@ class RemoteReconciliation:
                 and forge.lookup_label(entry["label"]) != entry["label_id"]
             ):
                 raise OperationError("remote_label_changed")
-            issue_url = f"{reader.repository_url}/issues/{number}"
-            response = reader.get(issue_url)
-            if reader.json(response, dict) != current.raw:
+            live = reader.issue(number)
+            if forge.github:
+                _require_github_status(live, current.issue.state)
+            if live != current.raw:
                 raise OperationError("remote_source_changed")
             cfg, _ = self._execution_policy(op, plan, scan)
             if cfg.token != reader.cfg.token:
@@ -662,7 +686,7 @@ class RemoteReconciliation:
             return
         outcome = (
             "externally_modified"
-            if has_conflicting_changes(before, current, step, op["manifest"]["actor"])
+            if has_conflicting_changes(before, current, step, entry, op["manifest"]["actor"])
             else "ambiguous"
         )
         number = entry["number"]
@@ -676,12 +700,12 @@ class RemoteReconciliation:
             )
         raise OperationError("remote_outcome_unresolved")
 
-    @staticmethod
-    def _record_observation(conn, op, number, step, snapshot, intent, outcome):
+    def _record_observation(self, conn, op, number, step, snapshot, intent, outcome):
         snapshot_id = save_snapshot(conn, snapshot)
+        attempt = self.journal.step(conn, op["id"], number, step)["attempts"]
         event_id = record_event(
             conn, "backlog.remote_outcome_observed", op["manifest"]["project_slug"],
-            f"fbm:{op['id']}:remote_outcome:{number}:{step}:{snapshot_id}",
+            f"fbm:{op['id']}:remote_outcome:{number}:{step}:{attempt}:{outcome}:{snapshot_id}",
             metadata={
                 "operation_id": op["id"], "issue_number": number, "step": step,
                 "status": outcome, "previous_status": intent["delivery"],

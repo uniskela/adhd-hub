@@ -74,7 +74,7 @@ failure disposition carry forward.
 
 | Finding | Correction and evidence |
 | --- | --- |
-| R1 | All eight sandbox closes landed and then failed verification. The raw issue changed from status `{"category":"backlog","id":2,"name":"Backlog"}` to `{"category":"not_planned","id":6,"name":"Not planned"}`. The provider-specific comparison recognises that exact delta and the inverse on reopen. Fixtures exercise both delivery acknowledgements and attributable events after lost acknowledgements. Strict identity, content, reason, comments and timeline checks still apply. The inverse has fixture evidence only. |
+| R1 | All eight sandbox closes landed and then failed verification. The raw issue changed from status `{"category":"backlog","id":2,"name":"Backlog"}` to `{"category":"not_planned","id":6,"name":"Not planned"}`. The provider-specific comparison recognises that exact delta and the inverse on reopen. Fixtures exercise both delivery acknowledgements and attributable events after lost acknowledgements. Strict identity, content, reason, comments and timeline checks still apply. The initial corrective PR verified the inverse in fixtures. |
 | R2 | On the frozen code, a retry could stay unresolved indefinitely or resume undispatched writes as soon as late evidence appeared. A retry of an explicitly unresolved delivery now permanently fences the original approval to evidence-only execution. The journal retains dispatch intent, saves fresh snapshots, and adds an outcome activity record. Concurrent execution still uses the repository lease. |
 | R4 | The sandbox got HTTP 400 for current, stale, weak and strong ETag variants and for `If-Match: *`. A title edit could leave the weak ETag unchanged. FBM removes its conditional header and retains immediate pre-write and full post-write verification. A concurrent edit can land inside the GitHub write window. |
 
@@ -87,6 +87,50 @@ issue after uncertain delivery remains ambiguous. An observed conflicting
 change is reported as `externally_modified` and also remains unresolved.
 Transient readback unavailability and a crash before an unresolved verdict
 continue to use the ordinary interrupted-operation rules.
+
+### GitHub reacceptance findings on `e35712e`
+
+[Gemini's independent delta review](https://github.com/uniskela/adhd-hub/issues/370#issuecomment-7397147555)
+and [Claude's real-provider run](https://github.com/uniskela/adhd-hub/issues/370#issuecomment-7398014532)
+reviewed `e35712e376d2da61da3c74db4c601f1d9c4375f2`, tree
+`7832ab9549b1e4fe91d296b60b73c2bc401ad450`. The real-provider run
+verified Backlog closure and reopening, but found that a successful
+`In progress` close stranded the journal.
+
+| Finding | Correction |
+| --- | --- |
+| R1b | GitHub GET confirms the retained sandbox issue closed as `not_planned` with status `Not planned` (6), after the recorded `In progress` (4) starting state. FBM verifies that transition and the previous `Backlog` (2) transition. GitHub reopens to `Backlog`. Original status is retained in the snapshot. Todo was observed only on open issues, so its close transition stays blocked. Unknown or malformed values halt preview and execution before writes. |
+| F-R1a | Explicit null can remain explicit null. A missing field can remain missing. Mixed shapes still fail verification. |
+| F-R2a | The observation key binds attempt, outcome and snapshot. An unchanged provider read across retries can append multiple accurate observations while an exact replay is idempotent. The original intent and old activity rows are retained. Earlier event collisions cannot reconstruct observations that were never recorded. |
+| F-R2b | Extra comments and unrelated label deltas report `externally_modified` when the evidence shows an outside change. The verification and recovery gates keep the same authority. |
+
+The previous run verified `Not planned` → `Backlog` on real GitHub. An
+`In progress` issue's full close, reopen and detach cycle has fixture
+coverage. The exact successor still needs real GitHub reacceptance.
+
+### GitHub scan-budget assessment
+
+Listing and enrichment have separate limits. The GitHub list uses 100
+issues per page and a policy limit of up to ten pages. A scan shares a
+separate budget of 100 detail GET attempts. Each trusted selected issue
+needs at least one timeline GET. An issue with comments needs at least one
+more GET, and retries and extra pages consume the same budget. The sandbox
+listed all 115 issues on two pages and marked the final 30
+`incomplete_read`. That mix of issues reached the local enrichment limit after roughly 85 issues. Partial results preserve the
+protections on unread issues.
+
+The supported Inbox, label and assignee selectors filter the listing before
+enrichment. They can cover a smaller selection if its detail requests fit
+in the budget. Carefully partitioned labels can cover a repository in
+separate scoped runs if the labels cover every relevant issue. There is no
+supported cursor to resume enrichment, merge partitions into one verified
+scan, or raise the detail budget for an unpartitioned 100–150-issue repository.
+Policy or source changes can invalidate earlier review snapshots.
+
+Resumable coverage would require a durable pinned issue listing and per-issue
+detail checkpoints, bounded per-run and cumulative work, revision checks on
+resume, and final completeness validation before an issue can be treated as
+fully reviewed. That is separate work.
 
 ### Proposed contract for unresolved conflicts
 

@@ -55,6 +55,11 @@ def _request(client, method, path, *, data=None, params=None, approval=None):
         error = f"Hub returned HTTP {response.status_code}"
         if isinstance(detail, str) and re.fullmatch(r"[a-z][a-z_]{2,60}", detail):
             error += f" ({detail})"
+        if detail == "github_issue_status_unsupported":
+            error += (
+                ". Hub cannot verify remote changes for this GitHub issue status. "
+                "This restriction applies only to remote writes."
+            )
         if approval and response.status_code == 403:
             error += ". Check the operator key and sign in again if needed."
         raise BacklogCliError(error, response.status_code)
