@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.23.0](https://github.com/uniskela/adhd-hub/compare/v0.22.1...v0.23.0) (2026-12-05)
+
+
+### Features
+
+* **forge:** integrate Forge Backlog Manager ([db08894](https://github.com/uniskela/adhd-hub/commit/db08894a54a7e025abb249000b88796136e38b3e))
+* **forge:** integrate Forge Backlog Manager ([5e27490](https://github.com/uniskela/adhd-hub/commit/5e27490b36fe21c5b779c88eafe0d1b255201108))
+
+
+### Bug Fixes
+
+* **deps:** bump the python-dependencies group across 1 directory with 7 updates ([#367](https://github.com/uniskela/adhd-hub/issues/367)) ([206ad36](https://github.com/uniskela/adhd-hub/commit/206ad360310b3c768aa784f102d9ad8b580787b5))
+* **deps:** bump the python-dependencies group with 3 updates ([#378](https://github.com/uniskela/adhd-hub/issues/378)) ([0ec41c8](https://github.com/uniskela/adhd-hub/commit/0ec41c808526dc506a8ccd46e7558c19ebc86d06))
+* **forge:** cancel backlog classification and reuse overlap inputs ([3bee689](https://github.com/uniskela/adhd-hub/commit/3bee689aab2f39a0b9eefd1f33f9a32baaed8406))
+* **forge:** gate GitHub statusless writes and disclose reopen status ([a1ab560](https://github.com/uniskela/adhd-hub/commit/a1ab560cd8f7cbb679abe74ff47f16c232801eb0))
+* **forge:** guard GitHub issue status and preserve readback audit attempts ([5d697ab](https://github.com/uniskela/adhd-hub/commit/5d697ab20e379d4bc66da4b3abfe994c012d94e7))
+* **forge:** handle summary-only operation status in CLI ([e35712e](https://github.com/uniskela/adhd-hub/commit/e35712e376d2da61da3c74db4c601f1d9c4375f2))
+* **forge:** reconcile GitHub backlog writes from provider evidence ([ff88b22](https://github.com/uniskela/adhd-hub/commit/ff88b228113fc8f4642ace6b3c4082ac648c30f0))
+* **ui:** bind Backlog approvals to reviewed manifests ([530cc9b](https://github.com/uniskela/adhd-hub/commit/530cc9bc54f78905ebb01ee21db4ba3afaca7e97))
+* **ui:** harden Backlog mobile PWA cache and approval safety ([dcd6135](https://github.com/uniskela/adhd-hub/commit/dcd6135ae8e38b9d9e4307298c9751c9c5aee2da))
+* **ui:** refine Forge Backlog mobile layout ([a675608](https://github.com/uniskela/adhd-hub/commit/a675608e2e86566d55adae8ed214db824b80db6e))
+* **ui:** resolve approval validation CI findings ([91ad31d](https://github.com/uniskela/adhd-hub/commit/91ad31d26f00f75e14284031b851ce33ccedf26d))
+* **ui:** validate complete Forge Backlog approval manifests ([bc747f9](https://github.com/uniskela/adhd-hub/commit/bc747f9c5c5f5929f847c36f62519013443bd9d9))
+
+
+### Documentation
+
+* **forge:** reconcile backlog architecture and owner decisions ([5351344](https://github.com/uniskela/adhd-hub/commit/53513444c1a84fbb5b0397005fc72fd5a73c9808))
+* **forge:** record mobile integration and recovery boundary ([82fcb66](https://github.com/uniskela/adhd-hub/commit/82fcb664ae0ef58b36a16a88fd73e0212ccb0089))
+* note setup/sync-project --allow-downgrade ([#365](https://github.com/uniskela/adhd-hub/issues/365)) ([36ccc24](https://github.com/uniskela/adhd-hub/commit/36ccc2428b3c40ba68410df78b6a55082ca4a1a1))
+
 ## [0.22.1](https://github.com/uniskela/adhd-hub/compare/v0.22.0...v0.22.1) (2026-11-08)
 
 
