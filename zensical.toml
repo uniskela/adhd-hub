@@ -34,6 +34,7 @@ nav = [
     { "OpenClaw" = "openclaw.md" },
     { "OpenClaw MCP OAuth" = "openclaw-mcp-oauth.md" },
     { "Forge issue inbox" = "forge-issue-inbox.md" },
+    { "Forge backlog migration" = "forge-backlog-migration.md" },
   ]},
   { "Deploy & configure" = [
     { "Homelab deployment" = "deploy-homelab.md" },

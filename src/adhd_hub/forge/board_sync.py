@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -38,10 +39,12 @@ class BoardForgeSync:
         *,
         progress_reader=None,
         wiki_config: ForgeConfig | None = None,
+        write_allowed: Callable[[str, int, Thread | None], bool] | None = None,
     ) -> None:
         self.config = config
         self._meta_get = meta_get
         self._meta_set = meta_set
+        self._write_allowed = write_allowed or (lambda _thread_id, _number, _thread: True)
         # Optional legacy hook (slug → markdown). No longer embedded into issues;
         # thread state is mirrored instead. Kept for call-site compatibility.
         self._progress_reader = progress_reader
@@ -98,6 +101,8 @@ class BoardForgeSync:
                 return {"skipped": True, "reason": "repo_primary_no_hub_mirror"}
             if not existing:
                 return {"skipped": True, "reason": "repo_primary_no_hub_mirror"}
+            if not self._write_allowed(thread.id, int(existing), thread):
+                return {"skipped": True, "reason": "source_authority_changed"}
             with httpx.Client(timeout=30.0) as client:
                 return self._patch_status_block_only(client, int(existing), thread)
 
@@ -106,6 +111,8 @@ class BoardForgeSync:
             return {"skipped": True, "reason": "board_mirror_local_disabled"}
         if not existing:
             return {"skipped": True, "reason": "board_mirror_preserve_only"}
+        if not self._write_allowed(thread.id, int(existing), thread):
+            return {"skipped": True, "reason": "source_authority_changed"}
         with httpx.Client(timeout=30.0) as client:
             return self._update_issue(client, int(existing), thread)
 
@@ -132,6 +139,8 @@ class BoardForgeSync:
         if get.status_code < 400:
             current_body = get.json().get("body") or ""
         payload = {"body": self.merge_issue_body(current_body, thread)}
+        if not self._write_allowed(thread.id, number, thread):
+            return {"skipped": True, "reason": "source_authority_changed"}
         resp = client.patch(url, headers=self._headers(), json=payload)
         if resp.status_code >= 400:
             log.warning(
@@ -244,8 +253,12 @@ class BoardForgeSync:
         # Only Hub-owned mirrors may rewrite the issue title.
         if hub_owns or not current_body.strip():
             payload["title"] = f"[ADHD] {thread.summary[:200]}"
+        if not self._write_allowed(thread.id, number, thread):
+            return {"skipped": True, "reason": "source_authority_changed"}
         resp = client.patch(self._issue_url(number), headers=self._headers(), json=payload)
         if resp.status_code >= 400:
+            if not self._write_allowed(thread.id, number, thread):
+                return {"skipped": True, "reason": "source_authority_changed"}
             # Retry without labels if forge rejects
             payload.pop("labels", None)
             resp = client.patch(
@@ -781,6 +794,8 @@ class BoardForgeSync:
         stamp_synced_label: bool = False,
     ) -> dict[str, Any]:
         """Optionally close/stamp imported issues — never delete. Default: no close."""
+        if not self._write_allowed(thread_id, number, thread):
+            return {"skipped": True, "reason": "source_authority_changed"}
         synced = self._synced_label()
         with httpx.Client(timeout=30.0) as client:
             payload: dict[str, Any] = {}
@@ -802,6 +817,8 @@ class BoardForgeSync:
                     payload["labels"] = labels
             if not payload:
                 return {"updated": False, "number": number, "closed": False}
+            if not self._write_allowed(thread_id, number, thread):
+                return {"skipped": True, "reason": "source_authority_changed"}
             resp = client.patch(
                 self._issue_url(number), headers=self._headers(), json=payload
             )

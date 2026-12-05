@@ -458,7 +458,16 @@ def build_router(service: HubService, auth_dep) -> APIRouter:
         return service.list_pending_actions()
 
     @router.post("/pending-actions/{action_id}/approve", dependencies=[Depends(auth_dep)])
-    def approve_pending(action_id: str, payload: PendingActionApproval | None = None):
+    def approve_pending(action_id: str, request: Request, payload: PendingActionApproval | None = None):
+        if service.backlog is not None:
+            from adhd_hub.auth import require_backlog_operator
+            from adhd_hub.backlog.api import _call
+            from adhd_hub.backlog.migration import ACTION_KINDS
+
+            action = service.store.get_pending_action(action_id)
+            if action and action.kind in ACTION_KINDS:
+                require_backlog_operator(request, service.settings)
+                return _call(service.backlog.migration.approve, action, payload)
         try:
             return service.approve_pending_action(
                 action_id,
@@ -479,6 +488,24 @@ def build_router(service: HubService, auth_dep) -> APIRouter:
             return service.reject_pending_action(action_id)
         except KeyError:
             raise HTTPException(404, "Pending action not found") from None
+
+    if service.backlog is not None:
+        from adhd_hub.backlog.api import _call as call_backlog
+        from adhd_hub.backlog.health import BacklogHealthPage, backlog_health, snooze_health
+
+        @router.get("/backlog/health", response_model=BacklogHealthPage, dependencies=[Depends(auth_dep)])
+        def get_backlog_health(project_slug: str | None = None):
+            return call_backlog(backlog_health, service.backlog, project_slug)
+
+        @router.post("/backlog/health/{slug}/snooze", dependencies=[Depends(auth_dep)])
+        def snooze_backlog_health(slug: str):
+            return call_backlog(snooze_health, service.backlog, slug)
+
+        @router.get("/threads/{thread_id}/sources", dependencies=[Depends(auth_dep)])
+        def get_thread_sources(thread_id: str):
+            from adhd_hub.backlog.api import _call
+
+            return _call(service.backlog.migration.sources, thread_id)
 
     @router.post("/threads", dependencies=[Depends(auth_dep)])
     def upsert_thread(payload: ThreadUpsert):
@@ -656,7 +683,7 @@ def build_router(service: HubService, auth_dep) -> APIRouter:
 
     @router.get("/ai/config", dependencies=[Depends(auth_dep)])
     def get_ai_config():
-        return service.ai_config().public_dict()
+        return {**service.ai_config().public_dict(), "backlog_available": service.settings.backlog_enabled}
 
     @router.put("/ai/config", dependencies=[Depends(auth_dep)])
     def put_ai_config(payload: dict):
@@ -688,7 +715,7 @@ def build_router(service: HubService, auth_dep) -> APIRouter:
             raise HTTPException(
                 400, "add an AI base URL before enabling AI scan-lines"
             )
-        return service.save_ai_config(config).public_dict()
+        return {**service.save_ai_config(config).public_dict(), "backlog_available": service.settings.backlog_enabled}
 
     @router.post("/ai/models", dependencies=[Depends(auth_dep)])
     def post_ai_models(payload: dict | None = None):
@@ -907,7 +934,8 @@ def build_router(service: HubService, auth_dep) -> APIRouter:
         try:
             return service.import_backup(raw, replace=replace, passphrase=secret)
         except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
+            status = 409 if str(exc) == "backlog_storage_busy" else 400
+            raise HTTPException(status, str(exc)) from exc
         except zipfile.BadZipFile as exc:
             if is_encrypted_backup(raw):
                 raise HTTPException(400, "encrypted backup needs a passphrase") from exc

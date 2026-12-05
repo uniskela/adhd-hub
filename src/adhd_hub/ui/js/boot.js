@@ -14,6 +14,7 @@ import { refreshSyncHealth, retryForgeSync } from './sync-health.js';
 import { registerPwaUpdates } from './pwa-update.js';
 import { bindOverlapReview, setOverlapHooks } from './overlap.js';
 import { bindClockOff } from './clock-off.js';
+import { bindBacklog, openBacklog, loadThreadSources } from './backlog.js';
 
 initRepoLinks();
 setOverlapHooks({
@@ -24,10 +25,24 @@ setOverlapHooks({
   onChanged: () => loadAll(),
 });
 bindOverlapReview();
+bindBacklog();
 bindLiveInvalidation();
 $("btn-retry-forge-sync")?.addEventListener("click", () =>
   retryForgeSync().catch((e) => setMsg(e.message))
 );
+$("btn-notes-sources")?.addEventListener("click", () => {
+  const id =
+    document.querySelector('#threads button[data-notes][aria-expanded="true"]')?.dataset.notes ||
+    document.querySelector("#notes-reader")?.dataset.threadId ||
+    "";
+  if (!id) {
+    setMsg("Open a step first.");
+    return;
+  }
+  openBacklog({ projectSlug: state.projectFilter })
+    .then(() => loadThreadSources(id))
+    .catch((error) => setMsg(error.message, { error: true }));
+});
 
 const OPENCLAW_SECURE_PROMPT_STUB = [
   "Start OpenClaw pairing to generate a one-time pairing code and secure setup prompt.",
@@ -374,6 +389,7 @@ document.querySelectorAll("[data-screen]").forEach((button) => {
       if (state.activeScreen === "work") await selectProject(state.projectFilter);
       else if (state.activeScreen === "now") await loadChosenThread();
       else if (state.activeScreen === "progress") await loadOverview();
+      else if (state.activeScreen === "backlog") await openBacklog({ projectSlug: state.projectFilter });
     } catch (error) { setMsg(error.message); }
   });
 });

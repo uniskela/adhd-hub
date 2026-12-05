@@ -84,6 +84,13 @@
       "kind": "doc"
     },
     {
+      "source": "docs/public/forge-backlog-migration.md",
+      "slug": "forge-backlog-migration",
+      "title": "Forge backlog migration",
+      "group": "Using the Hub",
+      "kind": "doc"
+    },
+    {
       "source": "docs/public/forge-issue-inbox.md",
       "slug": "forge-issue-inbox",
       "title": "Forge issue inbox",

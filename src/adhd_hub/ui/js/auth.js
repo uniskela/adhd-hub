@@ -1,5 +1,6 @@
 import { state, $, setMsg } from './state.js';
 import { api } from './api.js';
+import { refreshBacklogAvailability, resetBacklogAvailability } from './backlog.js';
 import { loadAll } from './load.js';
 import { chooseThread, openShareCaptureIfRequested } from './now.js';
 import { dismissCelebration } from './progress.js';
@@ -10,6 +11,7 @@ export function showLogin(message) {
     ++state.threadsRequest;
     ++state.focusRequest;
     dismissCelebration();
+    resetBacklogAvailability();
     document.querySelectorAll("dialog[open]").forEach((dialog) => dialog.close());
     $("app-shell").hidden = true;
     $("login-gate").hidden = false;
@@ -23,7 +25,15 @@ export function showApp() {
     $("app-shell").hidden = false;
     $("password-banner").hidden = state.authStatus.password_configured || state.authStatus.development_mode;
     // Restore last tab without focusing the page heading (avoids green outline on refresh).
-    showScreen(savedScreen(), { focusHeading: false });
+    const lastScreen = savedScreen();
+    showScreen(lastScreen === "backlog" ? "now" : lastScreen, {
+      focusHeading: false, persist: false,
+    });
+    refreshBacklogAvailability().then((available) => {
+      if (available && lastScreen === "backlog" && state.activeScreen === "now") {
+        showScreen("backlog", { focusHeading: false });
+      }
+    }).catch(() => {});
   }
 function safeOAuthReturnPath(value) {
     if (!value || typeof value !== "string" || value.length > 2048) return "";

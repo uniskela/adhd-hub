@@ -1417,6 +1417,12 @@ button.field-tip:focus-visible,
     box-shadow: none;
     isolation: isolate;
   }
+  .mobile-nav.mobile-nav--with-backlog {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: .1rem;
+    padding-left: max(.35rem, env(safe-area-inset-left, 0px));
+    padding-right: max(.35rem, env(safe-area-inset-right, 0px));
+  }
   .mobile-nav button {
     flex-direction: column;
     gap: .25rem;
@@ -1429,6 +1435,15 @@ button.field-tip:focus-visible,
     color: var(--ink);
     font-size: .8rem;
     font-weight: 650;
+  }
+  .mobile-nav.mobile-nav--with-backlog button {
+    padding: .35rem .1rem;
+    font-size: .72rem;
+    gap: .15rem;
+  }
+  .mobile-nav.mobile-nav--with-backlog .nav-icon {
+    width: 1.15rem;
+    height: 1.15rem;
   }
   .mobile-nav button[aria-current="page"] { color: var(--accent); background: var(--accent-soft); }
   .view-heading { margin-bottom: 1.25rem; }
@@ -2259,4 +2274,392 @@ dialog::backdrop { background: rgb(31 35 40 / .45); }
   button, summary, select, [role="tab"], .theme-option { min-height: 44px; }
   .overflow-menu > summary { min-width: 44px; }
   .check-row, .switch { min-height: 44px; }
+}
+
+/* —— Forge Backlog Manager (calm wizard) —— */
+.backlog-view {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding-bottom: 2rem;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: clip;
+}
+.backlog-wizard-wrap {
+  min-width: 0;
+  max-width: 100%;
+}
+.backlog-stepper {
+  display: flex;
+  flex-direction: column;
+  gap: .55rem;
+  min-width: 0;
+}
+.backlog-stepper-compact {
+  display: none;
+  align-items: center;
+  gap: .5rem;
+  min-width: 0;
+}
+.backlog-stepper-nav {
+  flex: 0 0 auto;
+  width: 2.75rem;
+  min-width: 2.75rem;
+  min-height: 44px;
+  padding: 0;
+  font-size: 1.25rem;
+  line-height: 1;
+}
+.backlog-stepper-current {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: .15rem;
+  text-align: center;
+}
+.backlog-stepper-index {
+  color: var(--muted);
+  font-size: .8rem;
+  font-weight: 600;
+}
+.backlog-stepper-label {
+  font-size: 1rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.backlog-stepper-menu {
+  display: none;
+}
+.backlog-stepper-menu > summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+}
+.backlog-wizard {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  list-style: none;
+  margin: 0;
+  padding: .25rem 0 .5rem;
+  min-width: 0;
+}
+.backlog-wizard-menu {
+  flex-direction: column;
+  padding: .25rem 0 0;
+}
+.backlog-wizard-step button {
+  min-height: 44px;
+  padding: .45rem .8rem;
+  border-radius: var(--radius, 10px);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+.backlog-wizard-menu .backlog-wizard-step button {
+  width: 100%;
+  justify-content: flex-start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.backlog-wizard-step.is-current button {
+  background: var(--accent-soft);
+  color: var(--ink);
+  border-color: transparent;
+}
+.backlog-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: .5rem;
+  min-width: 0;
+}
+.backlog-toolbar > button,
+.backlog-toolbar-ai > button,
+.backlog-toolbar-more-body > button,
+.backlog-step-actions > button {
+  min-height: 44px;
+}
+.backlog-toolbar-ai {
+  display: flex;
+  flex-direction: column;
+  gap: .35rem;
+  min-width: 0;
+  flex: 1 1 12rem;
+}
+.backlog-toolbar-ai > button { width: 100%; }
+.backlog-ai-status {
+  margin: 0;
+  padding: .55rem .75rem;
+  border-radius: var(--radius, 10px);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-soft);
+  font-size: .9rem;
+  overflow-wrap: anywhere;
+}
+.backlog-ai-status.is-error {
+  border-color: color-mix(in srgb, var(--danger, #b42318) 45%, var(--line));
+  background: color-mix(in srgb, var(--danger, #b42318) 10%, var(--surface));
+  color: var(--ink);
+}
+.backlog-ai-status.is-pending {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
+  background: var(--accent-soft);
+}
+.backlog-ai-status.is-success {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: color-mix(in srgb, var(--accent-soft) 70%, var(--surface));
+}
+.backlog-toolbar-more {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+.backlog-toolbar-more > summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 .15rem;
+  color: var(--ink-soft);
+  font-weight: 600;
+}
+.backlog-toolbar-more > summary::-webkit-details-marker { display: none; }
+.backlog-toolbar-more-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  padding-top: .35rem;
+}
+.backlog-panel {
+  padding: 1rem 1.1rem 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: .85rem;
+  min-width: 0;
+  max-width: 100%;
+}
+.backlog-panel h2 { margin: 0; font-size: 1.05rem; overflow-wrap: anywhere; }
+.backlog-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: .75rem 1rem;
+  min-width: 0;
+}
+.backlog-filters label {
+  display: flex;
+  flex-direction: column;
+  gap: .35rem;
+  font-size: .9rem;
+  min-width: 0;
+}
+.backlog-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));
+  gap: .75rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.backlog-stat-grid li {
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 10px);
+  padding: .85rem 1rem;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: .2rem;
+  min-width: 0;
+}
+.backlog-stat-value { font-size: 1.35rem; font-weight: 650; }
+.backlog-stat-label { color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
+.backlog-empty {
+  padding: 1rem;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius, 10px);
+}
+.backlog-groups { display: flex; flex-direction: column; gap: .65rem; }
+.backlog-group {
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 10px);
+  padding: 0;
+  background: var(--bg);
+}
+.backlog-group > summary {
+  cursor: pointer;
+  padding: .85rem 1rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.backlog-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: .65rem;
+  padding: 0 1rem 1rem;
+}
+.backlog-issue-card,
+.backlog-plan-row,
+.backlog-ai-card {
+  border: 1px solid var(--line-soft, var(--line));
+  border-radius: var(--radius, 10px);
+  padding: .85rem 1rem;
+  background: var(--surface);
+  min-width: 0;
+}
+.backlog-issue-card h3 { margin: .2rem 0 0; font-size: 1rem; overflow-wrap: anywhere; }
+.backlog-chip {
+  display: inline-flex;
+  align-items: center;
+  margin-top: .4rem;
+  padding: .25rem .55rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  font-size: .8rem;
+  min-height: 32px;
+}
+.backlog-chip-ai { color: var(--ink-soft); }
+.backlog-protected { margin-top: .75rem; }
+.backlog-protected-list {
+  margin: .5rem 0 0;
+  padding-left: 1.1rem;
+  display: flex;
+  flex-direction: column;
+  gap: .35rem;
+}
+.backlog-plan-list {
+  display: flex;
+  flex-direction: column;
+  gap: .85rem;
+}
+.backlog-plan-row.is-locked { opacity: .92; }
+.backlog-plan-row label {
+  display: flex;
+  flex-direction: column;
+  gap: .3rem;
+  margin-top: .55rem;
+  min-width: 0;
+}
+.backlog-compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 1rem;
+  min-width: 0;
+}
+.backlog-compare section {
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 10px);
+  padding: .9rem 1rem;
+  background: var(--bg);
+  min-width: 0;
+}
+.backlog-compare dl {
+  display: grid;
+  gap: .55rem;
+  margin: .75rem 0 0;
+}
+.backlog-compare dt { color: var(--muted); font-size: .8rem; }
+.backlog-compare dd { margin: .15rem 0 0; overflow-wrap: anywhere; }
+.backlog-preview,
+.backlog-progress,
+.backlog-history,
+.backlog-sources {
+  padding: .25rem 0;
+  min-width: 0;
+}
+.backlog-preview-list {
+  margin: .5rem 0 0;
+  padding-left: 1.1rem;
+}
+.backlog-preview-list > summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  padding-left: 0;
+}
+.backlog-preview-list ul {
+  margin: .35rem 0 0;
+  padding-left: 1.1rem;
+}
+.backlog-steps {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: .92rem;
+}
+.backlog-steps th,
+.backlog-steps td {
+  text-align: left;
+  padding: .45rem .5rem;
+  border-bottom: 1px solid var(--line-soft, var(--line));
+  overflow-wrap: anywhere;
+}
+.backlog-history,
+.backlog-sources {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: .55rem;
+}
+.backlog-recovery-actions,
+.backlog-step-actions {
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+.backlog-step-actions > button {
+  flex: 0 1 auto;
+  width: auto;
+  max-width: 100%;
+}
+.backlog-recovery-actions > button {
+  min-height: 44px;
+  flex: 1 1 10rem;
+}
+@media (max-width: 720px) {
+  .backlog-view {
+    padding-bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px));
+  }
+  .backlog-stepper-compact { display: flex; }
+  .backlog-stepper-menu { display: block; }
+  .backlog-wizard-full { display: none; }
+  .backlog-toolbar > button,
+  .backlog-toolbar-ai {
+    flex: 1 1 calc(50% - .5rem);
+    min-width: 0;
+  }
+  .backlog-toolbar > button,
+  .backlog-toolbar-ai > button,
+  .backlog-toolbar-more-body > button,
+  .backlog-step-actions > button {
+    width: 100%;
+    flex: 1 1 12rem;
+  }
+  .backlog-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .backlog-stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .backlog-compare {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .backlog-steps {
+    display: block;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .backlog-wizard-step button { padding: .45rem .75rem; font-size: .9rem; }
+}
+@media (max-width: 760px) {
+  #backlog-view.view {
+    padding-bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .backlog-view * { transition: none !important; animation: none !important; }
 }

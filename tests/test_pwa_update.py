@@ -1,5 +1,6 @@
 """Static contract checks for PWA update detection (ts6-manager-inspired)."""
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -8,12 +9,14 @@ UI = ROOT / "src" / "adhd_hub" / "ui"
 
 def test_sw_waits_for_skip_waiting_message() -> None:
     sw = (UI / "sw.js").read_text(encoding="utf-8")
-    assert 'CACHE = "adhd-hub-shell-v57"' in sw
+    cache = re.search(r'CACHE = "adhd-hub-shell-v(\d+)"', sw)
+    assert cache and int(cache[1]) >= 62
     assert 'event.data.type === "SKIP_WAITING"' in sw
     assert "self.skipWaiting()" in sw
     assert "self.clients.claim()" in sw
     # Must not auto-activate on install (would skip the Refresh toast).
     assert "then(() => self.skipWaiting())" not in sw
+    assert 'endsWith(".mjs")' in sw
     assert "/ui/js/pwa-update.js" in sw
 
 

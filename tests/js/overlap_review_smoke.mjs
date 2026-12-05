@@ -168,7 +168,8 @@ assert(
   "reduced motion disables overlap motion"
 );
 assert(!css.includes(".overlap-review { animation"), "overlap surface has no entrance animation");
-assert(sw.includes("adhd-hub-shell-v57"), "shell cache includes the review module");
+assert(Number(sw.match(/CACHE = "adhd-hub-shell-v(\d+)"/)?.[1]) >= 57, "shell cache includes the review module");
+assert(sw.includes("/ui/js/overlap-review.mjs"), "service worker precaches review logic");
 assert(sw.includes("/ui/js/overlap.js"), "service worker precaches the controller");
 
 console.log("overlap_review_smoke: ok");

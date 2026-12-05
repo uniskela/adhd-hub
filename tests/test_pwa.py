@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -23,11 +24,16 @@ def test_pwa_manifest_and_service_worker(tmp_path: Path):
         sw = client.get("/ui/sw.js")
         assert sw.status_code == 200
         assert sw.headers.get("service-worker-allowed") == "/ui/"
-        assert "adhd-hub-shell-v57" in sw.text
+        cache = re.search(r'CACHE = "adhd-hub-shell-v(\d+)"', sw.text)
+        assert cache and int(cache[1]) >= 62
+        assert "/ui/js/auth.js" in sw.text
+        assert "/ui/js/backlog-core.js" in sw.text
+        assert "/ui/js/backlog.js" in sw.text
         assert "SKIP_WAITING" in sw.text
         assert "self.skipWaiting()" in sw.text
         # Updates wait for an explicit Refresh toast — do not auto-activate on install.
         assert "then(() => self.skipWaiting())" not in sw.text
+        assert 'endsWith(".mjs")' in sw.text
         assert "/ui/js/boot.js" in sw.text
         assert "/ui/js/help.js" in sw.text
         assert "/ui/js/forge-jobs.js" in sw.text
@@ -117,6 +123,8 @@ def test_pwa_manifest_and_service_worker(tmp_path: Path):
             "help.js",
             "load.js",
             "boot.js",
+            "backlog-core.js",
+            "backlog.js",
             "pwa-update.js",
         ):
             res = client.get(f"/ui/js/{name}")

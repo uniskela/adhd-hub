@@ -62,6 +62,7 @@
         <button type="button" data-screen="now" aria-current="page"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/></svg><span>Now</span></button>
         <button type="button" data-screen="work"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="15" rx="2"/><path d="M8 6V3h8v3M3 11h18"/></svg><span>My work</span></button>
         <button type="button" data-screen="progress"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10m8 10V4m8 16v-7"/></svg><span>Progress</span></button>
+        <button type="button" data-screen="backlog" data-backlog-enabled hidden><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v4H5zm0 6h14v8H5z"/></svg><span>Backlog</span></button>
         <button type="button" id="btn-settings"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>Settings</span></button>
       </nav>
       <div class="app-header-actions">
@@ -283,6 +284,7 @@
                     <a class="btn" id="notes-open-issue" target="_blank" rel="noopener noreferrer" hidden>Open issue</a>
                     <button type="button" id="btn-notes-refresh-source" hidden>Refresh from source issue</button>
                     <button type="button" id="btn-notes-overlap">Check for similar steps</button>
+                    <button type="button" id="btn-notes-sources" data-backlog-enabled hidden>View source links</button>
                     <button type="button" id="btn-notes-copy">Copy link</button>
                     <button type="button" id="btn-notes-summarise" hidden>Summarise notes with AI</button>
                     <button type="button" id="btn-notes-rewrite-scan" hidden>Rewrite scan line</button>
@@ -412,6 +414,113 @@
           </section>
         </section>
         <p id="rewards-off" class="rewards-off">Ranks and milestones are off. <button type="button" class="link-button" data-screen="settings">Turn them on in Settings</button></p>
+      </section>
+      <section id="backlog-view" class="view backlog-view" aria-label="Backlog" hidden>
+        <header class="view-heading">
+          <h1 tabindex="-1">Backlog</h1>
+          <p>Bring forge issues into Hub carefully. One step at a time.</p>
+          <p class="hint" id="backlog-project-label">No project selected</p>
+        </header>
+        <div id="backlog-wizard-nav" class="backlog-wizard-wrap"></div>
+        <div class="backlog-toolbar actions" data-backlog-toolbar>
+          <button type="button" class="primary" id="btn-backlog-scan" data-backlog-toolbar-action="scan">Scan backlog</button>
+          <button type="button" class="ghost" id="btn-backlog-plan" data-backlog-toolbar-action="plan">Create plan</button>
+          <div class="backlog-toolbar-ai">
+            <button type="button" class="ghost" id="btn-backlog-ai" data-backlog-toolbar-action="ai" aria-describedby="backlog-ai-status">Analyse with AI</button>
+            <p id="backlog-ai-status" class="backlog-ai-status" role="status" aria-live="polite" hidden></p>
+          </div>
+          <details class="backlog-toolbar-more">
+            <summary>More actions</summary>
+            <div class="backlog-toolbar-more-body">
+              <button type="button" class="ghost" id="btn-backlog-select-safe" data-backlog-toolbar-action="safe">Safe bulk hint</button>
+            </div>
+          </details>
+        </div>
+        <section data-backlog-panel="overview" class="backlog-panel settings-card">
+          <h2>Overview</h2>
+          <div id="backlog-overview-body"></div>
+        </section>
+        <section data-backlog-panel="scan" class="backlog-panel settings-card" hidden>
+          <h2>Repository scan</h2>
+          <form class="backlog-filters" aria-label="Filter scan results">
+            <label>Search <input id="backlog-filter-query" type="search" /></label>
+            <label>Disposition
+              <select id="backlog-filter-disposition">
+                <option value="">Any</option>
+                <option value="migrate">migrate</option>
+                <option value="consolidate">consolidate</option>
+                <option value="mirror">mirror</option>
+                <option value="reference">reference</option>
+                <option value="skip">skip</option>
+              </select>
+            </label>
+            <label>Source
+              <select id="backlog-filter-source">
+                <option value="">Any</option>
+                <option value="trusted">Trusted authors</option>
+                <option value="external">External authors</option>
+              </select>
+            </label>
+            <label>Label <input id="backlog-filter-label" /></label>
+            <label>Workstream <input id="backlog-filter-workstream" inputmode="numeric" /></label>
+            <label>Review
+              <select id="backlog-filter-review">
+                <option value="">Any</option>
+                <option value="protected">Protected</option>
+                <option value="manual">Needs review</option>
+                <option value="ai">Has AI suggestion</option>
+              </select>
+            </label>
+          </form>
+          <div id="backlog-scan-body"></div>
+        </section>
+        <section data-backlog-panel="suggestions" class="backlog-panel settings-card" hidden>
+          <h2>Issue and destination</h2>
+          <div id="backlog-compare-body"></div>
+        </section>
+        <section data-backlog-panel="plan" class="backlog-panel settings-card" hidden>
+          <h2>Editable migration plan</h2>
+          <p class="hint">AI chips are suggestions only. Protected rows stay locked until you add an override reason.</p>
+          <div id="backlog-plan-body"></div>
+          <div class="actions backlog-step-actions">
+            <button type="button" class="primary" id="btn-backlog-preview-local" disabled aria-disabled="true">Preview local import</button>
+          </div>
+        </section>
+        <section data-backlog-panel="confirm" class="backlog-panel settings-card" hidden>
+          <h2>Confirmation preview</h2>
+          <div id="backlog-confirm-body"></div>
+          <div class="actions backlog-step-actions">
+            <button type="button" class="primary" id="btn-backlog-approve-local" disabled aria-disabled="true">Approve local import</button>
+          </div>
+        </section>
+        <section data-backlog-panel="progress" class="backlog-panel settings-card" hidden>
+          <h2>Migration progress</h2>
+          <p class="hint">Status comes from the Hub operation record, not an optimistic guess.</p>
+          <div id="backlog-progress-body"></div>
+          <div class="actions">
+            <button type="button" class="ghost" id="btn-backlog-preview-remote">Preview eligible closure</button>
+          </div>
+        </section>
+        <section data-backlog-panel="closure" class="backlog-panel settings-card" hidden>
+          <h2>Eligible closure</h2>
+          <div id="backlog-closure-body"></div>
+          <div class="actions backlog-step-actions">
+            <button type="button" class="primary" id="btn-backlog-approve-remote" disabled aria-disabled="true">Approve forge changes</button>
+          </div>
+        </section>
+        <section data-backlog-panel="history" class="backlog-panel settings-card" hidden>
+          <h2>Migration history</h2>
+          <div id="backlog-history-body"></div>
+        </section>
+        <section data-backlog-panel="recovery" class="backlog-panel settings-card" hidden>
+          <h2>Retry and recovery</h2>
+          <div id="backlog-recovery-body"></div>
+        </section>
+        <section class="backlog-panel settings-card">
+          <h2>Thread sources</h2>
+          <p class="hint">Open a thread’s sources from My work, or refresh after import.</p>
+          <div id="backlog-sources-body" hidden></div>
+        </section>
       </section>
       <section id="settings-view" class="view settings-view" aria-label="Settings" hidden>
         <header class="settings-header">
@@ -657,6 +766,27 @@
               </section>
               <section id="settings-forge" class="settings-panel" role="tabpanel" aria-labelledby="tab-forge" tabindex="0" hidden>
                 <div class="settings-panel-head"><h2>Issue sync</h2><p class="hint">Mirror progress to GitHub or Gitea, and bring <code>[ADHD]</code> issues in. <a class="forge-learn-more" href="https://uniskela.github.io/adhd-hub/forge-permissions/" target="_blank" rel="noopener">How permissions work</a></p></div>
+                <div class="settings-card" data-backlog-enabled hidden>
+                  <div class="setting">
+                    <div class="setting-text">
+                      <p class="setting-label">Backlog</p>
+                      <p class="hint">Scan a repository, draft a plan, import into Hub, then approve forge cleanup separately.</p>
+                    </div>
+                    <div class="setting-actions"><button type="button" class="primary" id="btn-backlog-open">Open backlog</button></div>
+                  </div>
+                  <div id="backlog-health-rows" hidden></div>
+                  <details class="setting setting-advanced" id="backlog-policy">
+                    <summary>Project backlog policy</summary>
+                    <label>Project <select id="backlog-policy-project"></select></label>
+                    <div id="backlog-policy-editor" hidden>
+                      <label>Policy JSON <textarea id="backlog-policy-json" rows="12" spellcheck="false"></textarea></label>
+                      <div class="setting-actions">
+                        <button type="button" class="primary" id="btn-save-backlog-policy">Save backlog policy</button>
+                      </div>
+                    </div>
+                    <p class="hint" id="backlog-policy-status" aria-live="polite"></p>
+                  </details>
+                </div>
                 <div class="settings-card">
                   <div class="setting">
                     <div class="setting-text">
@@ -748,6 +878,10 @@
                   <div class="setting">
                     <div class="setting-text"><label class="setting-label" for="ai_auto_review_scan">Rewrite scan lines on their own</label><p class="hint" id="ai-review-hint">For new or changed steps, once each. The manual rewrites still work when this is off.</p></div>
                     <span class="switch"><input type="checkbox" role="switch" id="ai_auto_review_scan" aria-describedby="ai-review-hint" /><span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span></span>
+                  </div>
+                  <div class="setting" id="ai-backlog-setting" hidden>
+                    <div class="setting-text"><label class="setting-label" for="ai_backlog_suggestions">Backlog suggestions</label><p class="hint" id="ai-backlog-hint">Allow requested suggestions for opted-in projects. These requests may send selected issue text to your provider.</p></div>
+                    <span class="switch"><input type="checkbox" role="switch" id="ai_backlog_suggestions" aria-describedby="ai-backlog-hint" /><span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span></span>
                   </div>
                   <div class="setting">
                     <div class="setting-text"><label class="setting-label" for="ai_base_url_preset">Provider</label><p class="hint">Any OpenAI-compatible endpoint. A local one such as Ollama keeps notes on your network.</p></div>
@@ -847,6 +981,7 @@
       <button type="button" data-screen="now"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/></svg><span>Now</span></button>
       <button type="button" data-screen="work"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="15" rx="2"/><path d="M8 6V3h8v3M3 11h18"/></svg><span>My work</span></button>
       <button type="button" data-screen="progress"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10m8 10V4m8 16v-7"/></svg><span>Progress</span></button>
+      <button type="button" data-screen="backlog" data-backlog-enabled hidden><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v4H5zm0 6h14v8H5z"/></svg><span>Backlog</span></button>
       <button type="button" id="btn-mobile-settings"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>Settings</button>
     </nav>
   </div>

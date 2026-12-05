@@ -23,8 +23,13 @@ from adhd_hub.forge.config import (
 from adhd_hub.forge.thread_refresh import SOURCE_FIELDS, content_hash, issue_snapshot, plan_refresh
 from adhd_hub.forge.wiki_sync import WikiForgeSync
 from adhd_hub.models import Thread, ThreadStatus, ThreadUpsert
-from adhd_hub.store import item_id, utcnow
-from adhd_hub.work_identity import thread_has_external_identity
+from adhd_hub.store import RetainedExternalIdentityError, item_id, utcnow
+from adhd_hub.work_identity import (
+    DuplicateExternalIdentityError,
+    ExternalIdentity,
+    normalize_external_identity,
+    thread_has_external_identity,
+)
 
 if TYPE_CHECKING:
     from adhd_hub.service import HubService
@@ -170,59 +175,58 @@ class ForgeFacade:
             "repo": repo,
         }
 
+    @staticmethod
+    def _board_identity(cfg: ForgeConfig, number: int, thread: Thread | None = None) -> ExternalIdentity:
+        if thread is not None and thread_has_external_identity(thread):
+            return normalize_external_identity(
+                thread.external_provider or cfg.provider.value,
+                thread.external_host,
+                thread.external_owner or "",
+                thread.external_repo or "",
+                number,
+            )
+        return normalize_external_identity(
+            cfg.provider.value, cfg.web_browse_root(), cfg.owner, cfg.repo, number
+        )
+
+    def _board_write_allowed(
+        self, cfg: ForgeConfig, thread_id: str, number: int, expected: Thread | None
+    ) -> bool:
+        identity = self._board_identity(cfg, number, expected)
+        if self._hub.store.retained_source_thread_id(identity):
+            return False
+        current = self._hub.store.get_thread(thread_id)
+        if expected is not None and thread_has_external_identity(expected):
+            return bool(current and self._hub.store.primary_matches(current, expected))
+        if current is not None and thread_has_external_identity(current):
+            return (
+                current.external_issue_number == number
+                and self._board_identity(cfg, number, current) == identity
+            )
+        return self._hub.store.get_meta(f"forge_issue:{thread_id}") == str(number)
+
     def _meta_set_with_identity(self, cfg: ForgeConfig):
-        def meta_set(key: str, value: str | dict) -> None:
+        def meta_set(key: str, value: str | dict) -> bool:
             if not (
                 isinstance(key, str)
                 and key.startswith("forge_issue:")
                 and str(value).isdigit()
             ):
                 self._hub.store.set_meta(key, value)
-                return
+                return True
             thread_id = key.removeprefix("forge_issue:")
             number = int(value)
-            thread = self._hub.store.get_thread(thread_id)
-            if thread is not None and thread_has_external_identity(thread):
-                if thread.external_issue_number == number:
-                    # Idempotent: keep first-class identity; refresh legacy meta.
-                    self._hub.store.set_meta(key, value)
-                else:
-                    log.warning(
-                        "refuse forge remapping for thread %s: pinned #%s vs requested #%s",
-                        thread_id,
-                        thread.external_issue_number,
-                        number,
-                    )
-                return
-            attached = self._hub.store.try_attach_from_forge_config(
-                thread_id,
-                number,
-                provider=cfg.provider.value,
-                browse_root=cfg.web_browse_root(),
-                owner=cfg.owner,
-                repo=cfg.repo,
-            )
-            if attached is not None:
-                return
             try:
-                other = self._hub.store.get_thread_by_external_identity(
-                    cfg.provider.value,
-                    cfg.web_browse_root(),
-                    cfg.owner,
-                    cfg.repo,
-                    number,
-                )
+                identity = self._board_identity(cfg, number)
+                self._hub.store.attach_external_identity(thread_id, identity)
+                return True
+            except DuplicateExternalIdentityError:
+                return False
+            except KeyError:
+                return self._hub.store.set_legacy_forge_mapping(thread_id, identity)
             except ValueError:
-                other = None
-            if other is not None:
-                log.warning(
-                    "refuse forge_issue meta for thread %s: identity owned by %s",
-                    thread_id,
-                    other.id,
-                )
-                return
-            # Not confident enough for first-class identity — legacy meta only.
-            self._hub.store.set_meta(key, value)
+                # An incomplete legacy target cannot identify a source.
+                return False
 
         return meta_set
 
@@ -233,6 +237,9 @@ class ForgeFacade:
             self._meta_set_with_identity(cfg),
             progress_reader=self._hub.wiki.read_progress,
             wiki_config=self.wiki_forge_config(),
+            write_allowed=lambda thread_id, number, thread: self._board_write_allowed(
+                cfg, thread_id, number, thread
+            ),
         )
 
     def _refresh_forge_section(self, slug: str) -> None:
@@ -396,7 +403,11 @@ class ForgeFacade:
                 external_updated_at=fetched.updated_at,
                 external_fingerprint=fp,
                 external_labels=list(fetched.labels),
+                expected_primary=thread,
             )
+            if applied.get("reason") == "source_authority_changed":
+                reconcile_results.append(applied)
+                continue
             refresh = self._apply_issue_refresh(
                 thread,
                 {
@@ -404,9 +415,8 @@ class ForgeFacade:
                     "title": fetched.title,
                     "body": fetched.body,
                     "state": fetched.state.value,
-                    "html_url": cfg.issue_web_url(fetched.identity.number),
                 },
-                cred_cfg,
+                cred_cfg.model_copy(update={"owner": identity.owner, "repo": identity.repo}),
             )
             reconcile_results.append(
                 {
@@ -484,6 +494,13 @@ class ForgeFacade:
             }
             for item in discovered:
                 snap = item["snapshot"]
+                retained = self._hub.store.retained_source_thread_id(snap.identity)
+                if retained:
+                    skipped.append({
+                        "number": snap.identity.number, "reason": "already_associated",
+                        "thread_id": retained,
+                    })
+                    continue
                 # Multi-project claim check when creating new
                 existing = self._hub.store.get_thread_by_external_identity(
                     snap.identity.provider,
@@ -593,12 +610,19 @@ class ForgeFacade:
                             project_slug = "inbox"
                 assert project_slug is not None
                 self._hub.store.ensure_project_for_slug(project_slug, title=project_slug)
-                thread, created = self._hub.store.get_or_create_thread_for_external_identity(
-                    identity=snap.identity,
-                    project_slug=project_slug,
-                    summary=snap.title or f"Issue #{snap.identity.number}",
-                    external_issue_state=snap.state,
-                )
+                try:
+                    thread, created = self._hub.store.get_or_create_thread_for_external_identity(
+                        identity=snap.identity,
+                        project_slug=project_slug,
+                        summary=snap.title or f"Issue #{snap.identity.number}",
+                        external_issue_state=snap.state,
+                    )
+                except RetainedExternalIdentityError as exc:
+                    skipped.append({
+                        "number": snap.identity.number, "reason": "already_associated",
+                        "thread_id": exc.thread_id,
+                    })
+                    continue
                 fp = fingerprint_for(snap)
                 self._hub.store.apply_external_projection(
                     thread.id,
@@ -607,6 +631,7 @@ class ForgeFacade:
                     external_updated_at=snap.updated_at,
                     external_fingerprint=fp,
                     external_labels=list(snap.labels),
+                    expected_primary=thread,
                 )
                 self._apply_issue_refresh(thread, item["raw"], tcfg)
                 imported.append(
@@ -687,6 +712,10 @@ class ForgeFacade:
         manual_values: dict[str, object] | None = None,
         preview_only: bool = False,
     ) -> dict:
+        authority_changed = {"applied": False, "reason": "source_authority_changed"}
+        current_thread = self._hub.store.get_thread(thread.id)
+        if current_thread is None or not self._hub.store.primary_matches(current_thread, thread):
+            return authority_changed
         incoming = issue_snapshot(issue)
         body_hash = content_hash(str(issue.get("body") or ""))
         previous = thread.source_snapshot or {}
@@ -743,10 +772,14 @@ class ForgeFacade:
         if preview_only:
             changed = bool(changes or unresolved)
             state = "conflicted" if unresolved else "refresh_available" if changed else "current"
-            self._hub.store.set_forge_source_state(thread.id, state, conflicts=unresolved)
+            updated = self._hub.store.set_forge_source_state(
+                thread.id, state, conflicts=unresolved, expected_primary=thread
+            )
+            if not self._hub.store.primary_matches(updated, thread):
+                return authority_changed
             return {"preview": True, **preview}
         if unresolved:
-            self._hub.store.update_forge_source(
+            updated = self._hub.store.update_forge_source(
                 thread.id,
                 issue_url=preview["source_issue_url"],
                 imported_at=thread.source_imported_at,
@@ -755,7 +788,10 @@ class ForgeFacade:
                 sync_state="conflicted",
                 conflicts=unresolved,
                 title_derived=title_derived,
+                expected_primary=thread,
             )
+            if not self._hub.store.primary_matches(updated, thread):
+                return authority_changed
             fields = ", ".join(sorted(unresolved))
             if thread.source_sync_state != "conflicted" or thread.source_conflicts != unresolved:
                 self._hub.store.add_progress_note(
@@ -778,7 +814,10 @@ class ForgeFacade:
             title_derived=title_derived,
             changes=changes,
             external_updated_at=forge_updated,
+            expected_primary=thread,
         )
+        if not self._hub.store.primary_matches(updated, thread):
+            return authority_changed
         if not any(field in incoming for field in SOURCE_FIELDS):
             source_note = str(issue.get("body") or "").strip()
             if source_note:
@@ -838,12 +877,12 @@ class ForgeFacade:
             or cfg.owner.casefold() != (thread.external_owner or "").casefold()
             or cfg.repo.casefold() != (thread.external_repo or "").casefold()
         ):
-            self._hub.store.mark_forge_source_unavailable(thread.id)
+            self._hub.store.mark_forge_source_unavailable(thread.id, expected_primary=thread)
             return {"applied": False, "source_state": "unavailable", "error": "source_credentials_unavailable"}
         try:
             issue = self._board(cfg).get_issue(thread.external_issue_number)
         except (httpx.HTTPError, ValueError) as exc:
-            self._hub.store.mark_forge_source_unavailable(thread.id)
+            self._hub.store.mark_forge_source_unavailable(thread.id, expected_primary=thread)
             return {"applied": False, "source_state": "unavailable", "error": str(exc)}
         return self._apply_issue_refresh(
             thread,
@@ -899,20 +938,23 @@ class ForgeFacade:
             number = int(issue.get("number") or 0)
             if not number:
                 continue
-            linked = None
             try:
-                linked = self._hub.store.get_thread_by_external_identity(
-                    cfg.provider.value,
-                    cfg.web_browse_root(),
-                    cfg.owner,
-                    cfg.repo,
-                    number,
-                )
+                identity = self._board_identity(cfg, number)
             except ValueError:
-                linked = None
+                skipped.append({"number": number, "reason": "invalid_identity"})
+                continue
+            retained = self._hub.store.retained_source_thread_id(identity)
+            if retained:
+                skipped.append({"number": number, "reason": "already_associated", "thread_id": retained})
+                continue
+            linked = self._hub.store.get_thread_by_external_identity(
+                identity.provider, identity.host, identity.owner, identity.repo, identity.number
+            )
             legacy_thread_id = mapped_numbers.get(str(number))
-            if linked is None and legacy_thread_id:
-                self._meta_set_with_identity(cfg)(f"forge_issue:{legacy_thread_id}", str(number))
+            if (
+                linked is None and legacy_thread_id
+                and self._meta_set_with_identity(cfg)(f"forge_issue:{legacy_thread_id}", str(number))
+            ):
                 linked = self._hub.store.get_thread(legacy_thread_id)
             if linked:
                 if not linked.source_issue_url and linked.origin not in {"forge-inbox", "forge-import"}:
@@ -943,8 +985,14 @@ class ForgeFacade:
             existing = re.search(r"\*\*ADHD Hub thread\*\*\s+`([^`]+)`", body)
             if existing:
                 thread_id = existing.group(1).strip()
-                self._meta_set_with_identity(cfg)(f"forge_issue:{thread_id}", str(number))
-                if close_imported:
+                mapped = self._meta_set_with_identity(cfg)(f"forge_issue:{thread_id}", str(number))
+                retained = self._hub.store.retained_source_thread_id(identity)
+                if retained:
+                    skipped.append({
+                        "number": number, "reason": "already_associated", "thread_id": retained
+                    })
+                    continue
+                if close_imported and mapped:
                     try:
                         board.mark_issue_imported(
                             number,
@@ -1019,9 +1067,16 @@ class ForgeFacade:
             self._hub.store.ensure_project_for_slug(
                 slug, title=payload.summary[:80], workspace_path=payload.workspace_path
             )
-            thread = self._hub.store.upsert_thread(payload)
-            # Map before any outbound board sync so we update issue #N instead of creating another.
-            self._meta_set_with_identity(cfg)(f"forge_issue:{thread.id}", str(number))
+            try:
+                thread = self._hub.store.upsert_thread(payload, external_identity=identity)
+            except RetainedExternalIdentityError as exc:
+                skipped.append({
+                    "number": number, "reason": "already_associated", "thread_id": exc.thread_id,
+                })
+                continue
+            except DuplicateExternalIdentityError:
+                skipped.append({"number": number, "reason": "already_mapped"})
+                continue
             snapshot = issue_snapshot(issue)
             forge_updated = str(issue.get("updated_at") or issue.get("updated") or "") or None
             thread = self._hub.store.update_forge_source(
@@ -1034,7 +1089,11 @@ class ForgeFacade:
                 conflicts={},
                 title_derived=True,
                 external_updated_at=forge_updated,
+                expected_primary=thread,
             )
+            if not thread_has_external_identity(thread):
+                skipped.append({"number": number, "reason": "source_authority_changed", "thread_id": thread.id})
+                continue
             note_import = f"Imported from forge issue #{number}: {thread.summary}"
             self._hub.store.add_progress_note(
                 thread.project_slug or slug, note_import, thread_id=thread.id
@@ -1205,6 +1264,9 @@ class ForgeFacade:
         cfg = self._credentials_for_identity(identity, thread.project_slug)
         if cfg is None:
             return {"ok": False, "error": "pinned_identity_unreachable", "pending": False}
+        current = self._hub.store.get_thread(thread.id)
+        if current is None or not self._hub.store.primary_matches(current, thread):
+            return {"ok": False, "error": "source_authority_changed", "pending": False}
         result = mutate_pinned_issue_state(cfg, identity, closed=True)
         if isinstance(result, dict):
             return result
@@ -1217,6 +1279,7 @@ class ForgeFacade:
             external_updated_at=result.updated_at,
             external_fingerprint=fp,
             external_labels=list(result.labels),
+            expected_primary=thread,
         )
         return {"ok": True, "number": identity.number}
 
@@ -1240,6 +1303,9 @@ class ForgeFacade:
         cfg = self._credentials_for_identity(identity, thread.project_slug)
         if cfg is None:
             return {"ok": False, "error": "pinned_identity_unreachable", "pending": False}
+        current = self._hub.store.get_thread(thread.id)
+        if current is None or not self._hub.store.primary_matches(current, thread):
+            return {"ok": False, "error": "source_authority_changed", "pending": False}
         result = mutate_pinned_issue_state(cfg, identity, closed=False)
         if isinstance(result, dict):
             return result
@@ -1252,6 +1318,7 @@ class ForgeFacade:
             external_updated_at=result.updated_at,
             external_fingerprint=fp,
             external_labels=list(result.labels),
+            expected_primary=thread,
         )
         return {"ok": True, "number": identity.number}
 
@@ -1280,7 +1347,7 @@ class ForgeFacade:
         if isinstance(created, dict):
             return created
         try:
-            self._hub.store.attach_external_identity(
+            thread = self._hub.store.attach_external_identity(
                 thread.id,
                 created.identity,
                 external_issue_state=created.state,
@@ -1305,6 +1372,7 @@ class ForgeFacade:
             external_updated_at=created.updated_at,
             external_fingerprint=fp,
             external_labels=list(created.labels),
+            expected_primary=thread,
         )
         return {
             "ok": True,
@@ -1376,7 +1444,7 @@ class ForgeFacade:
         if isinstance(fetched, dict):
             return {"ok": False, **fetched}
         try:
-            self._hub.store.attach_external_identity(
+            thread = self._hub.store.attach_external_identity(
                 thread.id,
                 identity,
                 external_issue_state=fetched.state,
@@ -1396,5 +1464,6 @@ class ForgeFacade:
             external_updated_at=fetched.updated_at,
             external_fingerprint=fp,
             external_labels=list(fetched.labels),
+            expected_primary=thread,
         )
         return {"ok": True, "thread_id": thread.id, "number": identity.number}
