@@ -5,8 +5,15 @@
 
 ### Features
 
-* **forge:** integrate Forge Backlog Manager ([db08894](https://github.com/uniskela/adhd-hub/commit/db08894a54a7e025abb249000b88796136e38b3e))
-* **forge:** integrate Forge Backlog Manager ([5e27490](https://github.com/uniskela/adhd-hub/commit/5e27490b36fe21c5b779c88eafe0d1b255201108))
+**Forge Backlog Manager** discovers and classifies forge issues, groups related work, and lets you review consolidation and local migration in a responsive mobile dashboard. Hub preserves original issue snapshots and comments and records approved changes in a durable audit journal. Scans support cooperative cancellation.
+
+* **Opt-in rollout.** Backlog Manager is disabled by default after installation and upgrades.
+* **GitHub scope.** Remote closure supports Backlog, Todo, and In progress. Closing sets Not planned. Reopening always sets Backlog. The Hub snapshot retains the original status, which requires a separate GitHub edit to restore. Null, absent, and other unsupported statuses are excluded from remote writes. Eligible local-only migration remains available.
+* **Approvals and backups.** Remote changes require project opt-in and separate interactive approval with the operator key. Hub verifies local persistence before remote closure. Projects with the backup gate enabled require fresh encrypted CLI backup evidence.
+* **Recovery.** Recovery execution is CLI-only. Unresolved or conflicting outcomes remain protected. Retrying an unresolved delivery permanently restricts that approval to readback, and further writes require separate approval.
+* **Gitea scope.** Detail reads and recovery were verified on Gitea 1.22.6 within the documented pagination and request limits. Incomplete comment or timeline history remains protected.
+
+[Forge Backlog Manager migration guide](https://uniskela.github.io/adhd-hub/forge-backlog-migration/) · [Integration PR #380](https://github.com/uniskela/adhd-hub/pull/380)
 
 
 ### Bug Fixes
