@@ -33,13 +33,18 @@ narrow these permissions.
 | `GET /api/backlog/scans/{id}` | Repository identity, scan status, page count, truncation, kind and protection counts, and a machine-readable error when applicable. |
 | `GET /api/backlog/scans/{id}/items` | `limit` 1–200 (default 50), opaque `cursor`, optional `kind` and `cluster`. Returns `items` and `next_cursor`. |
 | `GET /api/forge/jobs/{id}` | Existing queue status and compact progress or result. |
-| `POST /api/backlog/jobs/{id}/cancel` | 202 for a backlog job. Cancellation is cooperative between HTTP requests or AI batches. |
+| `POST /api/backlog/jobs/{id}/cancel` | 202 acknowledges the request. Cancellation is cooperative between HTTP requests, during scan classification and before its results commit, or between AI batches. |
 
 `all_open` is the default selector. `adhd_inbox` requires the enabled Inbox
 selector and the existing author allowlist. `labels` uses the project's import
 label configuration. `assigned_to_me` uses the configured forge account or the
 authenticated forge user. `include_closed` includes both issue states with any
 selector. A repository with an active scan returns `409 scan_running`.
+
+A cancelled scan retains its listing and detail-read diagnostics. Its terminal
+status is `cancelled`, with zero published recommendations. Planning, AI
+analysis and migration require a completed or partial scan. In-flight HTTP
+requests still use their existing request timeout.
 
 Scanning uses up to ten issue pages, at 100 per page for GitHub or 50 per page
 for Gitea. Pull requests are excluded. The scan retains completed reads when a

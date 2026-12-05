@@ -817,17 +817,77 @@ def test_scan_summary_reports_detail_budget(api, monkeypatch):
     assert result["issue_count"] == 2
 
 
+@pytest.mark.parametrize(
+    "phase",
+    ["discovery", "local_threads", "preparation", "pairs", "scores", "results", "persist", "rows"],
+)
+def test_cancelled_scan_discards_recommendations(api, monkeypatch, phase):
+    from adhd_hub import overlap
+    from adhd_hub.backlog import classify as classifier
+    from adhd_hub.backlog import service
+
+    client, hub, state = api
+    state.rows = [issue(n, title=f"[ADHD] Review source fixture bundle {n}") for n in range(1, 9)]
+    for n in range(6):
+        hub.store.upsert_thread(
+            ThreadUpsert(summary=f"Review source fixture {n}", project_slug="demo")
+        )
+    target, name = {
+        "discovery": (service, "scan_repository"),
+        "local_threads": (hub.store, "list_threads"),
+        "preparation": (classifier, "_stem"),
+        "pairs": (classifier, "jaccard"),
+        "scores": (overlap, "jaccard"),
+        "results": (classifier, "RecommendationItem"),
+        "persist": (hub.backlog.storage, "save_scan"),
+        "rows": (classifier.RecommendationItem, "model_dump_json"),
+    }[phase]
+    original = getattr(target, name)
+    calls = 0
+
+    def interrupt(*args, **kwargs):
+        nonlocal calls
+        if phase == "persist" and (len(args) < 2 or not args[1]):
+            return original(*args, **kwargs)
+        if phase == "discovery":
+            result = original(*args, **kwargs)
+        calls += 1
+        if calls == 1:
+            [scan_job] = [j for j in hub.list_forge_jobs() if j["kind"] == "backlog_scan"]
+            assert hub.cancel_backlog_job(scan_job["job_id"])
+        if phase == "discovery":
+            return result
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(target, name, interrupt)
+    sid = start_scan(client, hub)
+    scan = hub.backlog.get_scan(sid)
+    assert scan.status == scan.error_code == "cancelled"
+    assert scan.pages_read == 1
+    assert scan.issue_count == 0
+    assert items(client, sid) == []
+    assert calls >= 1
+    if phase in {"local_threads", "preparation", "scores", "results", "rows"}:
+        assert calls == 1
+    if phase == "pairs":
+        assert calls < 28
+    plan = client.post("/api/backlog/plans", json={"scan_id": sid})
+    ai = client.post(f"/api/backlog/scans/{sid}/ai-suggestions")
+    assert plan.status_code == ai.status_code == 409
+    assert plan.json()["detail"] == ai.json()["detail"] == "scan_not_ready"
+
+
 def test_hub_destinations_check_all_exact_goals_with_bounded_fuzzy_scoring(api, monkeypatch):
     from adhd_hub.backlog import classify as classifier
 
-    real_overlap = classifier.check_overlap
+    real_overlap = classifier.OverlapScorer
     fuzzy_ids = []
 
-    def check_overlap(query, threads, **kwargs):
+    def prepare_overlap(threads, check_cancelled):
         fuzzy_ids.extend(thread.id for thread in threads)
-        return real_overlap(query, threads, **kwargs)
+        return real_overlap(threads, check_cancelled)
 
-    monkeypatch.setattr(classifier, "check_overlap", check_overlap)
+    monkeypatch.setattr(classifier, "OverlapScorer", prepare_overlap)
     client, hub, state = api
     state.rows = [issue(1)]
     local = hub.store.upsert_thread(

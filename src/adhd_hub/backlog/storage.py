@@ -13,6 +13,7 @@ from adhd_hub.backlog.models import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from sqlite3 import Connection
 
     from adhd_hub.store import Store
@@ -160,7 +161,24 @@ class BacklogStorage:
         self,
         scan: ScanSummary,
         items: tuple[RecommendationItem, ...] | list[RecommendationItem] = (),
+        *,
+        check_cancelled: Callable[[], None] | None = None,
     ):
+        def rows():
+            for item in items:
+                if check_cancelled:
+                    check_cancelled()
+                yield (
+                    scan.scan_id,
+                    item.issue.identity.number,
+                    item.issue.kind,
+                    item.deterministic.cluster_key,
+                    item.issue.source_revision,
+                    item.model_dump_json(),
+                )
+
+        if check_cancelled:
+            check_cancelled()
         with self.store._conn() as conn:
             conn.execute(
                 "UPDATE backlog_scans SET status = ?, summary = ? WHERE id = ?",
@@ -168,18 +186,10 @@ class BacklogStorage:
             )
             conn.executemany(
                 "INSERT INTO backlog_scan_items VALUES (?, ?, ?, ?, ?, ?)",
-                [
-                    (
-                        scan.scan_id,
-                        item.issue.identity.number,
-                        item.issue.kind,
-                        item.deterministic.cluster_key,
-                        item.issue.source_revision,
-                        item.model_dump_json(),
-                    )
-                    for item in items
-                ],
+                rows(),
             )
+            if check_cancelled:
+                check_cancelled()
 
     def items(
         self,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import logging
 from collections import Counter
+from collections.abc import Callable
 from datetime import UTC, datetime
 from threading import Lock
 from typing import TYPE_CHECKING
@@ -53,6 +54,10 @@ class BacklogError(Exception):
         self.status = status
         self.code = code
         super().__init__(code)
+
+
+class _ScanCancelled(Exception):
+    pass
 
 
 class BacklogService:
@@ -238,12 +243,16 @@ class BacklogService:
             identity.number,
         )
 
-    def _local_threads(self, project):
+    def _local_threads(self, project, check_cancelled: Callable[[], None] | None = None):
+        if check_cancelled:
+            check_cancelled()
         legacy = self.hub.store.list_meta_prefix("forge_issue:")
         threads = []
         for status in (ThreadStatus.open, ThreadStatus.blocked):
             after_id = None
             while True:
+                if check_cancelled:
+                    check_cancelled()
                 page = self.hub.store.list_threads(
                     project_slug=project.slug,
                     status=status,
@@ -251,12 +260,14 @@ class BacklogService:
                     after_id=after_id,
                     limit=500,
                 )
-                threads.extend(
-                    thread
-                    for thread in page
-                    if self._is_local_destination(project, thread)
-                    and f"forge_issue:{thread.id}" not in legacy
-                )
+                for thread in page:
+                    if check_cancelled:
+                        check_cancelled()
+                    if (
+                        self._is_local_destination(project, thread)
+                        and f"forge_issue:{thread.id}" not in legacy
+                    ):
+                        threads.append(thread)
                 if len(page) < 500:
                     break
                 after_id = page[-1].id
@@ -280,12 +291,17 @@ class BacklogService:
         )
 
     def run_scan(self, job: ForgeJob):
+        def check_cancelled():
+            if job.cancel_requested.is_set():
+                raise _ScanCancelled
+
         scan = self.get_scan(job.payload["scan_id"])
         scan.status = "running"
         scan.started_at = datetime.now(UTC)
         self.storage.save_scan(scan)
         items = []
         try:
+            check_cancelled()
             project, cfg = self._current_target(scan)
             with httpx.Client() as client:
                 result = scan_repository(
@@ -300,22 +316,28 @@ class BacklogService:
             if result.error:
                 scan.error_code = result.error.code
                 scan.retry_after_seconds = result.error.retry_after
+                if result.error.code == "cancelled":
+                    raise _ScanCancelled
+            check_cancelled()
+            threads = self._local_threads(project, check_cancelled)
+            check_cancelled()
             items = classify(
                 result.items,
                 now=scan.started_at,
-                local_threads=self._local_threads(project),
+                local_threads=threads,
                 policy=scan.policy,
+                check_cancelled=check_cancelled,
             )
             scan.issue_count = len(items)
             scan.counts_by_kind = dict(Counter(item.issue.kind for item in items))
             scan.protected_count = sum(bool(item.issue.protection_flags) for item in items)
             scan.cluster_count = len({item.deterministic.cluster_key for item in items} - {None})
-            if job.cancel_requested.is_set() or scan.error_code == "cancelled":
-                scan.status = "cancelled"
-            elif scan.error_code:
+            if scan.error_code:
                 scan.status = "partial" if result.pages_read else "failed"
             else:
                 scan.status = "completed"
+        except _ScanCancelled:
+            scan.status = "cancelled"
         except BacklogError as exc:
             scan.status = "failed"
             scan.error_code = exc.code
@@ -323,9 +345,16 @@ class BacklogService:
             log.warning("Backlog scan failed (%s)", type(exc).__name__)
             scan.status = "failed"
             scan.error_code = "scan_failed"
-        finally:
-            scan.finished_at = datetime.now(UTC)
-            self.storage.save_scan(scan, items)
+        scan.finished_at = datetime.now(UTC)
+        try:
+            if scan.status == "cancelled":
+                raise _ScanCancelled
+            self.storage.save_scan(scan, items, check_cancelled=check_cancelled)
+        except _ScanCancelled:
+            scan.status = scan.error_code = "cancelled"
+            scan.issue_count = scan.protected_count = scan.cluster_count = 0
+            scan.counts_by_kind = {}
+            self.storage.save_scan(scan)
         return {"scan_id": scan.scan_id, "status": scan.status, "count": scan.issue_count}
 
     def _ready(self, scan):

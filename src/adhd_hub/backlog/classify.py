@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from heapq import nsmallest
 from itertools import combinations
@@ -22,7 +23,7 @@ from adhd_hub.backlog.models import (
 )
 from adhd_hub.backlog.scanner import digest, handoff_prefix
 from adhd_hub.models import Thread
-from adhd_hub.overlap import check_overlap, jaccard, normalize_goal, tokenize
+from adhd_hub.overlap import OverlapScorer, jaccard, normalize_goal, tokenize
 
 SAFE_DISPOSITIONS = {Disposition.skip, Disposition.mirror, Disposition.reference}
 HANDOFF = {
@@ -136,13 +137,13 @@ def _protect(item: ScanItem, now: datetime, cited: int, policy: BacklogPolicy | 
 
 def _thread_candidates(
     item: ScanItem,
-    threads: list[Thread],
+    scorer: OverlapScorer,
     exact_by_goal: dict[str, str],
 ) -> tuple[list[str], str | None]:
     query = item.structured.goal or item.title
     if not query.strip():
         return [], None
-    result = check_overlap(query, threads, min_score=0.08, limit=5)
+    result = scorer.check(query)
     exact = exact_by_goal.get(item.goal_key) if item.goal_key else None
     candidates = [hit.thread.id for hit in result.hits if hit.thread.id != exact]
     return (([exact] if exact else []) + candidates)[:5], exact
@@ -159,7 +160,9 @@ class _Groups:
         return number
 
     def union(self, left, right):
-        first, second = sorted((self.root(left), self.root(right)))
+        first, second = self.root(left), self.root(right)
+        if first > second:
+            first, second = second, first
         self.parents[second] = first
         return first
 
@@ -170,29 +173,31 @@ def classify(
     now: datetime,
     local_threads: list[Thread] | None = None,
     policy: BacklogPolicy | None = None,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> list[RecommendationItem]:
-    by_number = {item.identity.number: item.model_copy(deep=True) for item in items}
-    if (
-        len(
-            {
-                (i.identity.provider, i.identity.host, i.identity.owner, i.identity.repo)
-                for i in items
-            }
-        )
-        > 1
-    ):
+    by_number = {}
+    repositories = set()
+    for item in items:
+        if check_cancelled:
+            check_cancelled()
+        identity = item.identity
+        by_number[identity.number] = item.model_copy(deep=True)
+        repositories.add((identity.provider, identity.host, identity.owner, identity.repo))
+    if len(repositories) > 1:
         raise ValueError("mixed_scan_repositories")
     numbers = sorted(by_number)
-    cited = Counter(
-        ref for number, item in by_number.items() for ref in item.references if ref != number
-    )
-    for number in numbers:
-        _protect(by_number[number], now, cited[number], policy)
-    stems = {number: _stem(item.title, policy) for number, item in by_number.items()}
-    keys = {number: _SERIES.match(stem) for number, stem in stems.items()}
-    tokens = {number: tokenize(stem) for number, stem in stems.items()}
-    goals = {number: item.goal_key for number, item in by_number.items()}
-    refs = {number: set(item.references) for number, item in by_number.items()}
+    cited = Counter()
+    for number, item in by_number.items():
+        if check_cancelled:
+            check_cancelled()
+        cited.update(ref for ref in item.references if ref != number)
+    stems = {}
+    keys = {}
+    tokens = {}
+    goals = {}
+    refs = {}
+    token_counts = {}
+    size_bounds = {}
     consolidation = _Groups(numbers)
     workstreams = _Groups(numbers)
     relationship = {}
@@ -200,6 +205,18 @@ def classify(
     related = set()
     goal_groups = {}
     for n in numbers:
+        if check_cancelled:
+            check_cancelled()
+        item = by_number[n]
+        _protect(item, now, cited[n], policy)
+        stems[n] = _stem(item.title, policy)
+        key = _SERIES.match(stems[n])
+        keys[n] = key[0] if key else None
+        tokens[n] = tokenize(stems[n])
+        count = token_counts[n] = len(tokens[n])
+        size_bounds[n] = ((3 * count + 4) // 5, (5 * count) // 3)
+        goals[n] = item.goal_key
+        refs[n] = set(item.references)
         if goals[n] and by_number[n].kind in HANDOFF:
             first = goal_groups.setdefault(goals[n], n)
             consolidation.union(first, n)
@@ -209,12 +226,21 @@ def classify(
                     evidence[member] = ["goal_exact_match"]
 
     cluster_goals = {consolidation.root(n): goals[n] for n in numbers}
-    for left, right in combinations(numbers, 2):
+    for index, (left, right) in enumerate(combinations(numbers, 2)):
+        if check_cancelled and index % 16 == 0:
+            check_cancelled()
         a, b = by_number[left], by_number[right]
-        same_key = keys[left] and keys[right] and keys[left][0] == keys[right][0]
-        score = jaccard(tokens[left], tokens[right])
-        if not (same_key or score >= 0.6 or right in refs[left] or left in refs[right]):
-            continue
+        reference = right in refs[left] or left in refs[right]
+        same_key = keys[left] is not None and keys[left] == keys[right]
+        score = 0.0
+        if not (reference or same_key):
+            lower, upper = size_bounds[left]
+            # Even complete containment cannot pass 0.6 outside these bounds.
+            if not lower or not lower <= token_counts[right] <= upper:
+                continue
+            score = jaccard(tokens[left], tokens[right])
+            if score < 0.6:
+                continue
         left_root, right_root = consolidation.root(left), consolidation.root(right)
         left_goal, right_goal = cluster_goals[left_root], cluster_goals[right_root]
         if (
@@ -234,37 +260,46 @@ def classify(
         elif left_root != right_root:
             workstreams.union(left, right)
             related.update((left, right))
-            for number in (left, right):
-                evidence.setdefault(
-                    number,
-                    [
-                        "reference_edge"
-                        if right in refs[left] or left in refs[right]
-                        else f"series:{keys[left][0]}"
-                        if same_key
-                        else f"token_overlap={score:.2f}",
-                    ],
+            if left not in evidence or right not in evidence:
+                reason = (
+                    "reference_edge"
+                    if reference
+                    else f"series:{keys[left]}"
+                    if same_key
+                    else f"token_overlap={score:.2f}"
                 )
+                evidence.setdefault(left, [reason])
+                evidence.setdefault(right, [reason])
 
     groups = {}
     for number in numbers:
-        groups.setdefault(consolidation.root(number), []).append(number)
-        if consolidation.root(number) != number:
-            workstreams.union(consolidation.root(number), number)
+        if check_cancelled:
+            check_cancelled()
+        root = consolidation.root(number)
+        groups.setdefault(root, []).append(number)
+        if root != number:
+            workstreams.union(root, number)
     threads = local_threads or []
     exact_by_goal = {}
     for thread in threads:
+        if check_cancelled:
+            check_cancelled()
         goal = normalize_goal(thread.goal)
         if goal:
             key = digest(goal)
             exact_by_goal[key] = min(exact_by_goal.get(key, thread.id), thread.id)
-    fuzzy_threads = nsmallest(
-        _FUZZY_THREAD_LIMIT,
-        threads,
-        key=lambda thread: (-thread.updated_at.timestamp(), thread.id),
-    )
+
+    def recency(thread):
+        if check_cancelled:
+            check_cancelled()
+        return -thread.updated_at.timestamp(), thread.id
+
+    fuzzy_threads = nsmallest(_FUZZY_THREAD_LIMIT, threads, key=recency)
+    scorer = OverlapScorer(fuzzy_threads, check_cancelled)
     recommended = {}
     for group, members in groups.items():
+        if check_cancelled:
+            check_cancelled()
         holder = max(
             members,
             key=lambda n: (
@@ -275,10 +310,12 @@ def classify(
             ),
         )
         goal_member = holder if goals[holder] else next((n for n in members if goals[n]), holder)
-        candidates, exact = _thread_candidates(by_number[goal_member], fuzzy_threads, exact_by_goal)
+        candidates, exact = _thread_candidates(by_number[goal_member], scorer, exact_by_goal)
         cluster_key = holder if len(members) > 1 else None
         group_related = any(n in related for n in members)
         for n in members:
+            if check_cancelled:
+                check_cancelled()
             item = by_number[n]
             relation = relationship.get(
                 n,
