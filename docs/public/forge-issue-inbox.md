@@ -155,6 +155,7 @@ Optional AI suggestions require an enabled provider, **Backlog suggestions**
 under Settings → AI helpers, and explicit project and per-scan opt-ins. The
 rules-based recommendations are available without an AI provider. Backlog
 scans and draft plans leave the forge and existing Hub threads untouched.
+The full operator guide is [Forge backlog migration](forge-backlog-migration.md).
 
 ## Skills on remote agents
 

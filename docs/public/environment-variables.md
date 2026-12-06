@@ -146,7 +146,7 @@ See [Forge permissions](forge-permissions.md) and [Forge issue inbox](forge-issu
 ## Forge Backlog Manager
 
 These optional settings enable repository scans and draft recommendations.
-See [Forge issue inbox](forge-issue-inbox.md#preview-an-issue-backlog).
+See [Forge backlog migration](forge-backlog-migration.md) and the [inbox backlog preview](forge-issue-inbox.md#preview-an-issue-backlog).
 
 | Variable | Default | Type | Purpose |
 | --- | --- | --- | --- |
