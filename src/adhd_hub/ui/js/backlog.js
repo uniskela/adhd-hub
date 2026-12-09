@@ -34,6 +34,10 @@ let availabilityRequest;
 let approvalInFlight = false;
 let previewGeneration = 0;
 let mutationGeneration = 0;
+/** Bumped when the Backlog switches project; async work started earlier drops its result. */
+let projectEpoch = 0;
+/** Bumped on every openBacklog call; an older call stops once a newer one starts. */
+let openGeneration = 0;
 
 const session = {
   available: null,
@@ -81,6 +85,18 @@ function clearConfirmation() {
 
 function bumpMutationGeneration() {
   mutationGeneration += 1;
+}
+
+function projectContext() {
+  return { epoch: projectEpoch, slug: projectSlug(), scanId: session.scanId };
+}
+
+function contextCurrent(ctx, { sameScan = false } = {}) {
+  return (
+    ctx.epoch === projectEpoch &&
+    ctx.slug === projectSlug() &&
+    (!sameScan || ctx.scanId === session.scanId)
+  );
 }
 
 function invalidateConfirmationUi() {
@@ -382,9 +398,9 @@ function paintScan() {
   const filtered = filterItems(session.items, session.filters);
   const groups = groupByCluster(filtered);
   host.innerHTML = `
-    <p class="hint">${session.scan.status} · ${session.scan.issue_count || 0} issues · ${
+    <p class="hint">${escapeSafe(session.scan.status)} · ${Number(session.scan.issue_count) || 0} issues · ${escapeSafe(
       session.scan.repository?.owner || ""
-    }/${session.scan.repository?.repo || ""}</p>
+    )}/${escapeSafe(session.scan.repository?.repo || "")}</p>
     ${renderClusterGroups(groups)}
     ${renderProtectedSection(session.items)}
   `;
@@ -640,6 +656,7 @@ async function askOperatorKey(title, body) {
 export async function openBacklog({ projectSlug: slug, scanId } = {}) {
   const nextSlug = slug || session.projectSlug || state.projectFilter || null;
   if (session.projectSlug && nextSlug && session.projectSlug !== nextSlug) {
+    projectEpoch += 1;
     clearTimeout(session.pollTimer);
     bumpMutationGeneration();
     clearConfirmation();
@@ -656,12 +673,18 @@ export async function openBacklog({ projectSlug: slug, scanId } = {}) {
     });
   }
   session.projectSlug = nextSlug;
+  const ctx = projectContext();
+  const generation = ++openGeneration;
+  const current = () => generation === openGeneration && contextCurrent(ctx);
   showScreen("backlog");
   await Promise.all([detectAvailable(), loadBacklogProjects()]);
+  if (!current()) return;
   if (scanId) {
     const scan = await api(`/backlog/scans/${encodeURIComponent(scanId)}`);
-    if (scan.project_slug !== slug) throw new Error("This scan belongs to another project.");
+    if (!current()) return;
+    if (scan.project_slug !== projectSlug()) throw new Error("This scan belongs to another project.");
     const items = await loadScanItems(scanId);
+    if (!current()) return;
     clearTimeout(session.pollTimer);
     clearConfirmation();
     Object.assign(session, {
@@ -683,6 +706,7 @@ export async function startBacklogScan() {
     setMsg("This project has no Issue sync connection. Add one in Settings → Issue sync.");
     return;
   }
+  const ctx = projectContext();
   if (!(await detectAvailable())) {
     setMsg("Backlog tools are off on this Hub.");
     setStep("overview");
@@ -692,11 +716,16 @@ export async function startBacklogScan() {
     method: "POST",
     body: JSON.stringify({ project_slug: slug }),
   });
+  if (!contextCurrent(ctx)) return;
   setMsg("Scanning repository…");
   await waitJob(receipt.job_id);
+  if (!contextCurrent(ctx)) return;
+  const scan = await api(`/backlog/scans/${encodeURIComponent(receipt.scan_id)}`);
+  const items = await loadScanItems(receipt.scan_id);
+  if (!contextCurrent(ctx) || scan.project_slug !== slug) return;
   session.scanId = receipt.scan_id;
-  session.scan = await api(`/backlog/scans/${encodeURIComponent(receipt.scan_id)}`);
-  session.items = await loadScanItems(receipt.scan_id);
+  session.scan = scan;
+  session.items = items;
   session.plan = null;
   clearConfirmation();
   session.operation = null;
@@ -713,10 +742,13 @@ export async function createBacklogPlan() {
     setMsg("Scan first.");
     return;
   }
-  session.plan = await api("/backlog/plans", {
+  const ctx = projectContext();
+  const plan = await api("/backlog/plans", {
     method: "POST",
     body: JSON.stringify({ scan_id: session.scanId }),
   });
+  if (!contextCurrent(ctx, { sameScan: true })) return;
+  session.plan = plan;
   clearConfirmation();
   setStep("plan");
   setMsg("Draft plan created from deterministic results.");
@@ -729,6 +761,7 @@ export async function requestAiSuggestions() {
     return;
   }
   clearAiStatus();
+  const ctx = projectContext();
   try {
     const receipt = await api(`/backlog/scans/${encodeURIComponent(session.scanId)}/ai-suggestions`, {
       method: "POST",
@@ -738,15 +771,27 @@ export async function requestAiSuggestions() {
     setMsg(pending.message);
     showAiStatus(pending.message, { variant: pending.variant });
     const job = await waitJob(receipt.job_id);
+    if (!contextCurrent(ctx, { sameScan: true })) {
+      clearAiStatus();
+      return;
+    }
     const feedback = aiJobFeedback(job?.status);
     if (job?.status !== "done") {
       showAiStatus(feedback.message, { variant: feedback.variant });
       setMsg(feedback.message, { error: true });
       return;
     }
-    session.items = await loadScanItems(session.scanId);
-    if (session.plan) {
-      session.plan = await api(`/backlog/plans/${encodeURIComponent(session.plan.plan_id)}`);
+    const items = await loadScanItems(ctx.scanId);
+    const plan = session.plan
+      ? await api(`/backlog/plans/${encodeURIComponent(session.plan.plan_id)}`)
+      : null;
+    if (!contextCurrent(ctx, { sameScan: true })) {
+      clearAiStatus();
+      return;
+    }
+    session.items = items;
+    if (plan) {
+      session.plan = plan;
       clearConfirmation();
     }
     paintScan();
@@ -755,6 +800,7 @@ export async function requestAiSuggestions() {
     showAiStatus(feedback.message, { variant: feedback.variant });
     setMsg(feedback.message);
   } catch (err) {
+    if (!contextCurrent(ctx, { sameScan: true })) return;
     const message =
       err.status === 403
         ? "AI suggestions are not enabled for this Hub or project."
