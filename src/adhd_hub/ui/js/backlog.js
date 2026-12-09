@@ -39,6 +39,9 @@ const session = {
   available: null,
   step: "overview",
   projectSlug: null,
+  /** Active projects with an Issue sync connection; null until loaded. */
+  connectedProjects: null,
+  projectTitles: new Map(),
   scanId: null,
   scan: null,
   items: [],
@@ -131,6 +134,47 @@ async function detectAvailable(signal = availabilityRequest?.signal) {
 
 function projectSlug() {
   return session.projectSlug || state.projectFilter || null;
+}
+
+/** True unless the project list loaded and the slug has no Issue sync connection. */
+function projectConnected(slug = projectSlug()) {
+  if (!slug) return false;
+  if (!session.connectedProjects) return true;
+  return session.connectedProjects.some((project) => project.slug === slug);
+}
+
+function projectTitle(slug) {
+  return session.projectTitles.get(slug) || slug;
+}
+
+async function loadBacklogProjects() {
+  try {
+    const rows = await api("/projects");
+    const projects = (Array.isArray(rows) ? rows : []).filter((project) => !project.archived_at);
+    session.projectTitles = new Map(projects.map((project) => [project.slug, project.title || project.slug]));
+    session.connectedProjects = projects
+      .filter((project) => project.forge_connection_profile_id)
+      .map((project) => ({ slug: project.slug, title: project.title || project.slug }))
+      .sort((a, b) => a.title.localeCompare(b.title));
+  } catch (_) {
+    // Keep the previous list; the server still validates the project on scan.
+  }
+  paintProjectPicker();
+}
+
+function paintProjectPicker() {
+  const picker = $("backlog-project");
+  if (!picker) return;
+  const slug = projectSlug();
+  const projects = session.connectedProjects || [];
+  const options = [new Option(projects.length ? "Choose a project" : "No connected projects", "")];
+  projects.forEach((project) => options.push(new Option(project.title, project.slug)));
+  if (slug && !projects.some((project) => project.slug === slug)) {
+    options.push(new Option(`${projectTitle(slug)} (no Issue sync connection)`, slug));
+  }
+  picker.replaceChildren(...options);
+  picker.value = slug || "";
+  picker.disabled = !projects.length && !slug;
 }
 
 async function waitJob(jobId, { timeoutMs = 60000 } = {}) {
@@ -239,7 +283,7 @@ function paintToolbar() {
     more.hidden = !(hasSecondary && (narrow || showSafe));
     if (more.hidden) more.open = false;
   }
-  setControlEnabled($("btn-backlog-scan"), Boolean(projectSlug()));
+  setControlEnabled($("btn-backlog-scan"), projectConnected());
   setControlEnabled($("btn-backlog-plan"), Boolean(session.scanId));
   setControlEnabled($("btn-backlog-ai"), Boolean(session.scanId));
   setControlEnabled($("btn-backlog-select-safe"), Boolean(session.plan));
@@ -293,8 +337,14 @@ function paintShell() {
   });
   const projectLabel = $("backlog-project-label");
   if (projectLabel) {
-    projectLabel.textContent = projectSlug() ? `Project ${projectSlug()}` : "No project selected";
+    const slug = projectSlug();
+    projectLabel.textContent = !slug
+      ? "No project selected"
+      : projectConnected(slug)
+        ? `${projectTitle(slug)} · Issue sync connected`
+        : `${projectTitle(slug)} has no Issue sync connection`;
   }
+  paintProjectPicker();
   syncActionAvailability();
 }
 
@@ -306,7 +356,13 @@ function paintOverview() {
     return;
   }
   if (!projectSlug()) {
-    host.innerHTML = renderEmptyState("no_project");
+    host.innerHTML = renderEmptyState(
+      session.connectedProjects?.length === 0 ? "no_connected_projects" : "no_project"
+    );
+    return;
+  }
+  if (!projectConnected()) {
+    host.innerHTML = renderEmptyState("not_connected");
     return;
   }
   if (!session.scan) {
@@ -583,7 +639,7 @@ async function askOperatorKey(title, body) {
 }
 
 export async function openBacklog({ projectSlug: slug, scanId } = {}) {
-  const nextSlug = slug || state.projectFilter || null;
+  const nextSlug = slug || session.projectSlug || state.projectFilter || null;
   if (session.projectSlug && nextSlug && session.projectSlug !== nextSlug) {
     clearTimeout(session.pollTimer);
     bumpMutationGeneration();
@@ -602,7 +658,7 @@ export async function openBacklog({ projectSlug: slug, scanId } = {}) {
   }
   session.projectSlug = nextSlug;
   showScreen("backlog");
-  await detectAvailable();
+  await Promise.all([detectAvailable(), loadBacklogProjects()]);
   if (scanId) {
     const scan = await api(`/backlog/scans/${encodeURIComponent(scanId)}`);
     if (scan.project_slug !== slug) throw new Error("This scan belongs to another project.");
@@ -622,6 +678,10 @@ export async function startBacklogScan() {
   const slug = projectSlug();
   if (!slug) {
     setMsg("Choose a project first.");
+    return;
+  }
+  if (!projectConnected(slug)) {
+    setMsg("This project has no Issue sync connection. Add one in Settings → Issue sync.");
     return;
   }
   if (!(await detectAvailable())) {
@@ -1127,6 +1187,14 @@ export function bindBacklog() {
   });
   $("backlog-policy-project")?.addEventListener("change", loadProjectPolicy);
   $("btn-save-backlog-policy")?.addEventListener("click", saveProjectPolicy);
+  $("backlog-project")?.addEventListener("change", (event) => {
+    const slug = event.currentTarget.value;
+    if (!slug || slug === session.projectSlug) {
+      paintProjectPicker();
+      return;
+    }
+    openBacklog({ projectSlug: slug }).catch((err) => setMsg(err.message, { error: true }));
+  });
   $("btn-backlog-open")?.addEventListener("click", () =>
     openBacklog({ projectSlug: state.projectFilter }).catch((err) => setMsg(err.message, { error: true }))
   );

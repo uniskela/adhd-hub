@@ -38,6 +38,8 @@ def test_backlog_ui_assets_served(tmp_path: Path) -> None:
         assert page.status_code == 200
         assert b'id="backlog-view"' in page.content
         assert b'data-screen="backlog"' in page.content
+        assert b'id="backlog-project"' in page.content
+        assert b'id="backlog-project-label"' in page.content
         sw = client.get("/ui/sw.js")
         assert sw.status_code == 200
         assert b"/ui/js/backlog-core.js" in sw.content

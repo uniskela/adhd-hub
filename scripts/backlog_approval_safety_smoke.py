@@ -178,7 +178,15 @@ def main() -> int:
                     request = route.request
                     path = request.url.split("/api/", 1)[1].split("?")[0]
                     payload = request.post_data_json if request.method in ("POST", "PATCH") else None
-                    if path == "backlog/scans" and request.method == "POST":
+                    if path == "projects" and request.method == "GET":
+                        # Backlog only offers projects with an Issue sync connection.
+                        route.fulfill(
+                            json=[
+                                {"slug": slug, "title": slug, "forge_connection_profile_id": "fixture-profile"}
+                                for slug in ("fixture-project", "another-project")
+                            ]
+                        )
+                    elif path == "backlog/scans" and request.method == "POST":
                         route.fulfill(json={"job_id": "scan-job", "scan_id": "fixture-scan"})
                     elif path == "forge/jobs/scan-job":
                         route.fulfill(json={"status": "done"})

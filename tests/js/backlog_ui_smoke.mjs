@@ -135,6 +135,9 @@ assert(overviewHtml.includes("Migration candidates"), "overview labels");
 
 assert(renderEmptyState("disabled").includes("Backlog tools are off"), "disabled empty state");
 assert(renderEmptyState("no_scan").includes("No scan yet"), "empty scan state");
+assert(renderEmptyState("no_project").includes("Pick a project above"), "no project points at picker");
+assert(renderEmptyState("no_connected_projects").includes("Settings → Issue sync"), "no connected projects explains setup");
+assert(renderEmptyState("not_connected").includes("no Issue sync connection"), "unconnected project explained");
 
 const plan = {
   items: [
