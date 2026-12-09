@@ -39,6 +39,8 @@ SCAN = {
     "issue_count": 7,
     "repository": {"owner": "<b>owner</b>", "repo": "repo"},
 }
+PROJECT_PICKER = "#backlog-project"
+PROJECT_LABEL = "#backlog-project-label"
 OPEN_SCAN = "async (args) => (await import('/ui/js/backlog.js')).openBacklog(args)"
 
 
@@ -125,7 +127,7 @@ def wait_until(page: Page, predicate, message: str) -> None:
 
 
 def assert_beta_untouched(page: Page, message: str) -> None:
-    expect(page.locator("#backlog-project-label")).to_contain_text("BETA")
+    expect(page.locator(PROJECT_LABEL)).to_contain_text("BETA")
     assert page.locator("#btn-backlog-plan").is_disabled(), message
     expect(page.locator("#backlog-overview-body")).to_contain_text("No scan yet")
 
@@ -134,22 +136,22 @@ def check_scan_switch(page: Page, fixture: dict) -> None:
     page.evaluate(OPEN_SCAN, {"projectSlug": "alpha"})
     page.locator("#btn-backlog-scan").click()
     wait_until(page, lambda: fixture["polls"] > 0, "scan job was never polled")
-    page.select_option("#backlog-project", "beta")
+    page.select_option(PROJECT_PICKER, "beta")
     fixture["job_done"] = True
     page.wait_for_timeout(1500)
     assert_beta_untouched(page, "scan job result leaked into beta")
 
 
 def check_open_scan_switch(page: Page, fixture: dict) -> None:
-    page.select_option("#backlog-project", "alpha")
-    expect(page.locator("#backlog-project-label")).to_contain_text("ALPHA")
+    page.select_option(PROJECT_PICKER, "alpha")
+    expect(page.locator(PROJECT_LABEL)).to_contain_text("ALPHA")
     fixture["hold_scan"] = True
     page.evaluate(
         f"() => {{ ({OPEN_SCAN})({{projectSlug: 'alpha', scanId: 'scan-alpha'}}); }}"
     )
     wait_until(page, lambda: bool(fixture["held"]), "saved scan was never fetched")
-    page.select_option("#backlog-project", "beta")
-    expect(page.locator("#backlog-project-label")).to_contain_text("BETA")
+    page.select_option(PROJECT_PICKER, "beta")
+    expect(page.locator(PROJECT_LABEL)).to_contain_text("BETA")
     fixture["hold_scan"] = False
     fixture["held"].pop().fulfill(json=SCAN)
     page.wait_for_timeout(1000)
@@ -157,7 +159,7 @@ def check_open_scan_switch(page: Page, fixture: dict) -> None:
 
 
 def check_normal_scan(page: Page) -> None:
-    page.select_option("#backlog-project", "alpha")
+    page.select_option(PROJECT_PICKER, "alpha")
     page.locator("#btn-backlog-scan").click()
     expect(page.locator("#btn-backlog-plan")).to_be_enabled()
     hint = page.locator("#backlog-scan-body .hint").first
