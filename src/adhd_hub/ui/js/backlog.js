@@ -36,6 +36,8 @@ let previewGeneration = 0;
 let mutationGeneration = 0;
 /** Bumped when the Backlog switches project; async work started earlier drops its result. */
 let projectEpoch = 0;
+/** Bumped on every openBacklog call; an older call stops once a newer one starts. */
+let openGeneration = 0;
 
 const session = {
   available: null,
@@ -671,12 +673,18 @@ export async function openBacklog({ projectSlug: slug, scanId } = {}) {
     });
   }
   session.projectSlug = nextSlug;
+  const ctx = projectContext();
+  const generation = ++openGeneration;
+  const current = () => generation === openGeneration && contextCurrent(ctx);
   showScreen("backlog");
   await Promise.all([detectAvailable(), loadBacklogProjects()]);
+  if (!current()) return;
   if (scanId) {
     const scan = await api(`/backlog/scans/${encodeURIComponent(scanId)}`);
-    if (scan.project_slug !== slug) throw new Error("This scan belongs to another project.");
+    if (!current()) return;
+    if (scan.project_slug !== projectSlug()) throw new Error("This scan belongs to another project.");
     const items = await loadScanItems(scanId);
+    if (!current()) return;
     clearTimeout(session.pollTimer);
     clearConfirmation();
     Object.assign(session, {
