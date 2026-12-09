@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.23.1](https://github.com/uniskela/adhd-hub/compare/v0.23.0...v0.23.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **deps:** bump astral-sh/setup-uv ([#385](https://github.com/uniskela/adhd-hub/issues/385)) ([2bf5af4](https://github.com/uniskela/adhd-hub/commit/2bf5af4824af3e663295cb244f8060b4629bfd51))
+* **deps:** bump the python-dependencies group across 1 directory with 4 updates ([#384](https://github.com/uniskela/adhd-hub/issues/384)) ([1d19f5c](https://github.com/uniskela/adhd-hub/commit/1d19f5c4f7a27f88eea3c70ba2c39245f5cd8adf))
+* **ui:** add project picker to Backlog screen ([#388](https://github.com/uniskela/adhd-hub/issues/388)) ([36a05a2](https://github.com/uniskela/adhd-hub/commit/36a05a288ea8b64bb80455f02a67aa0b4266b8ca))
+* **ui:** drop Backlog async results after a project switch ([#389](https://github.com/uniskela/adhd-hub/issues/389)) ([7c327d1](https://github.com/uniskela/adhd-hub/commit/7c327d19803b0133ba5b551734bc8d7b94b7f135))
+
+
+### Documentation
+
+* catch up v0.23.0 stamps and Forge Backlog links ([#386](https://github.com/uniskela/adhd-hub/issues/386)) ([4a1895f](https://github.com/uniskela/adhd-hub/commit/4a1895f001f9fa0e1f5a4b58df89ffe88ec75c49))
+
 ## [0.23.0](https://github.com/uniskela/adhd-hub/compare/v0.22.1...v0.23.0) (2026-12-05)
 
 
