@@ -338,11 +338,10 @@ function paintShell() {
   const projectLabel = $("backlog-project-label");
   if (projectLabel) {
     const slug = projectSlug();
-    projectLabel.textContent = !slug
-      ? "No project selected"
-      : projectConnected(slug)
-        ? `${projectTitle(slug)} · Issue sync connected`
-        : `${projectTitle(slug)} has no Issue sync connection`;
+    let label = "No project selected";
+    if (slug && projectConnected(slug)) label = `${projectTitle(slug)} · Issue sync connected`;
+    else if (slug) label = `${projectTitle(slug)} has no Issue sync connection`;
+    projectLabel.textContent = label;
   }
   paintProjectPicker();
   syncActionAvailability();
