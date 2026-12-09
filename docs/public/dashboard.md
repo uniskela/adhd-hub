@@ -15,6 +15,8 @@ The dashboard has four main areas:
 | **Progress** | Activity, counts, and optional rewards |
 | **Settings** | Appearance, connections, sync, AI helpers, and data |
 
+When Forge Backlog Manager is enabled (`ADHD_HUB_BACKLOG_ENABLED=true`), a **Backlog** item also appears in the main navigation (and under **Settings → Issue sync → Open backlog**). It is off by default. See [Forge backlog migration](forge-backlog-migration.md).
+
 On desktop, the compact **Appearance** button cycles System → Light → Dark. The same choices live under **Settings → Appearance**; on mobile, use Settings. The browser remembers the preference when storage is available.
 
 **Return view** (also under Appearance) chooses how much Now shows when you come back: **Short** keeps the next step (resume + actions); **Deep** adds project notes and the overview strip. It is a local preference only — not a score or capacity judgment.
