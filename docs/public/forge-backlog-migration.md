@@ -11,15 +11,19 @@ Backlog support is off by default. When enabled on the Hub, open **Backlog** fro
 navigation or **Issue sync → Open backlog**. The wizard stays read-only until you
 approve a pending action with an interactive session and the operator key.
 
-1. Scan the connected repository, then review overview counts and clustered
+1. Pick the project from the **Project** menu at the top of the screen. It lists
+   only active projects with an Issue sync connection. If it says **No connected
+   projects**, add a connection to the project in **Settings → Issue sync** first.
+   A project already selected in **My work** is preselected.
+2. Scan the connected repository, then review overview counts and clustered
    suggestions. Filters cover disposition, source, labels, workstream, and review
    status. Protected issues stay visibly protected.
-2. Optionally choose **Analyse with AI**. Suggestions show evidence and
+3. Optionally choose **Analyse with AI**. Suggestions show evidence and
    uncertainty, stay editable or dismissible, and never replace the deterministic
    plan on their own.
-3. Edit the draft plan, preview local import, then approve. Progress and recovery
+4. Edit the draft plan, preview local import, then approve. Progress and recovery
    labels come from the Hub operation record — not from optimistic UI state.
-4. After verified local results, preview eligible forge changes separately and
+5. After verified local results, preview eligible forge changes separately and
    approve only when the counted closes and comments match.
 
 Bulk hints never preselect protected or destructive actions. Cancel at any

@@ -265,7 +265,11 @@ export function renderEmptyState(kind) {
   const copy = {
     disabled:
       "Backlog tools are off on this Hub. Turn on backlog support in the server settings when you are ready.",
-    no_project: "Choose a project with an Issue sync connection first.",
+    no_project: "Pick a project above to scan its issues. Only projects with an Issue sync connection are listed.",
+    no_connected_projects:
+      "No projects have an Issue sync connection yet. Add one in Settings → Issue sync, then pick the project here.",
+    not_connected:
+      "This project has no Issue sync connection. Pick a connected project above, or add a connection in Settings → Issue sync.",
     no_scan: "No scan yet. Start with a read-only scan of the configured repository.",
     no_items: "Nothing matched these filters.",
     no_history: "No migrations recorded in this browser session yet.",
