@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.23.2](https://github.com/uniskela/adhd-hub/compare/v0.23.1...v0.23.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* **deps:** bump googleapis/release-please-action ([#391](https://github.com/uniskela/adhd-hub/issues/391)) ([f086059](https://github.com/uniskela/adhd-hub/commit/f086059316ae91d744b9167ab7132e2d9f107efa))
+* **deps:** bump the python-dependencies group with 3 updates ([#390](https://github.com/uniskela/adhd-hub/issues/390)) ([7bddf85](https://github.com/uniskela/adhd-hub/commit/7bddf858753023c9c83082d6a8b4065fffd7544b))
+
 ## [0.23.1](https://github.com/uniskela/adhd-hub/compare/v0.23.0...v0.23.1) (2026-12-09)
 
 
