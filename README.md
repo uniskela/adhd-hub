@@ -88,7 +88,7 @@ See the [MCP tool contract](docs/public/mcp-tool-contract.md) for parameter meta
 
 Published images (only after a manual release-PR merge by `uniskela`):
 
-- `:latest`, `X.Y.Z`, and `X.Y` on the Git tag created for that release (for example `0.23.1`, `0.23`)
+- `:latest`, `X.Y.Z`, and `X.Y` on the Git tag created for that release (for example `0.23.2`, `0.23`)
 
 **Releases (Release Please):** after `uniskela` manually merges a PR to `main` with [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `feat!:`…), Release Please opens or updates a release PR. It never auto-merges that PR. When `uniskela` manually merges the release PR, Release Please creates `vX.Y.Z` and then publishes the matching multi-architecture images. The publish workflow has no direct `push`, PR, or manual trigger. **Squash merges use the PR title as the subject** (body bullets do not count); keep titles conventional for release-surface work — see [AGENTS.md](AGENTS.md) / [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -98,7 +98,7 @@ Documentation, chore, test, and CI-only merges do not open a release PR, even if
 
 ```bash
 docker pull ghcr.io/uniskela/adhd-hub:latest
-docker pull ghcr.io/uniskela/adhd-hub:0.23.1
+docker pull ghcr.io/uniskela/adhd-hub:0.23.2
 ```
 
 Repo secrets for Docker Hub: `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`. GHCR uses `GITHUB_TOKEN` (packages: write). After a successful image publish, the same Hub secrets push this README (Hub truncates at 25k bytes) and the GitHub repository short description onto [`uniskela/adhd-hub`](https://hub.docker.com/r/uniskela/adhd-hub) (`DOCKERHUB_TOKEN` must be a Hub PAT with Read, Write, and Delete).
