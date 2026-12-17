@@ -17,5 +17,6 @@ export function composeShareCaptureSummary(params) {
   ) {
     parts.push(url);
   }
-  return parts.join("\n").slice(0, 500);
+  // Keep the input's UTF-16 limit without sending a lone high surrogate.
+  return parts.join("\n").slice(0, 500).replace(/[\uD800-\uDBFF]$/, "");
 }

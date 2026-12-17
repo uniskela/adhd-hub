@@ -33,6 +33,8 @@ check("text=only", "only");
 check("url=https://only.test", "https://only.test");
 check("", "");
 const long = "x".repeat(600);
+check("text=" + "a".repeat(499) + "🔑", "a".repeat(499));
+check("text=" + "a".repeat(498) + "🔑!", "a".repeat(498) + "🔑");
 check("text=" + long, long.slice(0, 500));
 console.log("ok");
 """
