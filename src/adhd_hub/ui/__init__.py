@@ -21,6 +21,7 @@ UI_JS_MODULES = {
     "share-capture.mjs",
     "return-density.mjs",
     "thread-title.mjs",
+    "text-limit.mjs",
     "return-cue.mjs",
     "clock-off.mjs",
     "clock-off.js",
