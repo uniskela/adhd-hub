@@ -27,6 +27,8 @@ _NOW_TRIAGE_ITEM = "#now-triage .triage-item"
 _NOW_CHECKS = "#now-checks"
 _MOBILE_PROGRESS = '.mobile-nav button[data-screen="progress"]'
 _MOBILE_NOW = '.mobile-nav button[data-screen="now"]'
+_ALPHA_STEP = "Stale alpha step"
+_BETA_STEP = "Stale beta step"
 
 
 def _free_port() -> int:
@@ -130,8 +132,8 @@ def main() -> None:
                 raise RuntimeError("Temporary test server did not start")
 
             db_path = data_dir / "hub.sqlite3"
-            tid_alpha = _seed_stale_thread(base, token, db_path, "Stale alpha step")
-            tid_beta = _seed_stale_thread(base, token, db_path, "Stale beta step")
+            tid_alpha = _seed_stale_thread(base, token, db_path, _ALPHA_STEP)
+            tid_beta = _seed_stale_thread(base, token, db_path, _BETA_STEP)
 
             with sync_playwright() as pw:
                 browser = pw.chromium.launch(
@@ -160,10 +162,10 @@ def main() -> None:
                 page.get_by_role("button", name="Now", exact=True).click()
                 expect(page.locator(_NOW_TRIAGE_ITEM)).to_have_count(2)
 
-                alpha = page.locator(_NOW_TRIAGE_ITEM, has_text="Stale alpha step")
+                alpha = page.locator(_NOW_TRIAGE_ITEM, has_text=_ALPHA_STEP)
                 alpha.get_by_role("button", name="Yes, keep it", exact=True).click()
                 expect(page.locator(_NOW_TRIAGE_ITEM)).to_have_count(1)
-                expect(page.locator(_NOW_TRIAGE)).not_to_contain_text("Stale alpha step")
+                expect(page.locator(_NOW_TRIAGE)).not_to_contain_text(_ALPHA_STEP)
                 alpha_state = _api(base, token, "GET", f"/api/threads/{tid_alpha}")
                 assert alpha_state["status"] == "open" and alpha_state["needs_triage"] is False
 
@@ -171,7 +173,7 @@ def main() -> None:
                 _reload_and_wait_overview(page, _PROGRESS_VIEW)
                 page.get_by_role("button", name="Now", exact=True).click()
                 expect(page.locator(_NOW_TRIAGE_ITEM)).to_have_count(1)
-                expect(page.locator(_NOW_TRIAGE)).to_contain_text("Stale beta step")
+                expect(page.locator(_NOW_TRIAGE)).to_contain_text(_BETA_STEP)
                 desktop.close()
 
                 # Mobile navigation, reload, overflow check, and "Ask me next week" snooze action
@@ -194,7 +196,7 @@ def main() -> None:
 
                 mpage.locator(_MOBILE_NOW).click()
                 expect(mpage.locator("#now-view")).to_be_visible()
-                beta = mpage.locator(_NOW_TRIAGE_ITEM, has_text="Stale beta step")
+                beta = mpage.locator(_NOW_TRIAGE_ITEM, has_text=_BETA_STEP)
                 expect(beta).to_be_visible()
                 assert mpage.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
 
