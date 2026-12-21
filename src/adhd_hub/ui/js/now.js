@@ -9,6 +9,7 @@ import { hideOverlapCue, openOverlapReview, refreshOverlapCue } from './overlap.
 import { threadDisplayTitle } from './thread-title.mjs';
 import { applyCueFill, coachingView, undoCueFill, usefulResumeText } from './return-cue.mjs';
 import { applyReturnDensity } from './return-density.mjs';
+import { clipUtf16 } from './text-limit.mjs';
 
 export { threadDisplayTitle };
 
@@ -710,7 +711,7 @@ export async function captureStep(event) {
           method: "POST",
           body: JSON.stringify({
             project_slug: "unclassified",
-            title: summary.slice(0, 80),
+            title: clipUtf16(summary, 80),
             content: `## Capture\n- ${summary}`,
             source_tool: "web",
             create_thread_if_missing: false,

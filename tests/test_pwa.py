@@ -109,6 +109,7 @@ def test_pwa_manifest_and_service_worker(tmp_path: Path):
             "share-capture.mjs",
             "return-density.mjs",
             "thread-title.mjs",
+            "text-limit.mjs",
             "return-cue.mjs",
             "clock-off.mjs",
             "clock-off.js",
@@ -137,3 +138,21 @@ def test_pwa_manifest_and_service_worker(tmp_path: Path):
         legacy = client.get("/ui/app.js", follow_redirects=False)
         assert legacy.status_code in (307, 302)
         assert legacy.headers["location"].endswith("/ui/js/boot.js")
+
+
+def test_every_relative_ui_import_is_served_and_precached(tmp_path: Path):
+    """A new ES module imported by the UI must be allowlisted, served and precached."""
+    from adhd_hub.ui import JS_DIR, UI_JS_MODULES
+
+    sw = (JS_DIR.parent / "sw.js").read_text(encoding="utf-8")
+    pattern = re.compile(r"""(?:from|import)\s*\(?\s*['"]\./([\w.-]+\.m?js)['"]""")
+    imported: set[str] = set()
+    for source in [*JS_DIR.glob("*.js"), *JS_DIR.glob("*.mjs")]:
+        imported.update(pattern.findall(source.read_text(encoding="utf-8")))
+    assert "text-limit.mjs" in imported
+    with TestClient(create_app(Settings(data_dir=tmp_path, auth_token="secret"))) as client:
+        for name in sorted(imported):
+            assert (JS_DIR / name).is_file(), name
+            assert name in UI_JS_MODULES, f"{name} missing from UI_JS_MODULES"
+            assert f'"/ui/js/{name}"' in sw, f"{name} missing from sw.js PRECACHE"
+            assert client.get(f"/ui/js/{name}").status_code == 200, name
