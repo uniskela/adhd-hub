@@ -361,7 +361,13 @@ def main():
                 expect(page.locator("#btn-toggle-needs")).to_have_attribute("aria-expanded", "true")
                 expect(page.locator("#reminder-banner .need")).to_contain_text("Stretch, then open the draft")
                 page.screenshot(path=str(screenshots / "my-work-needs-you.png"), full_page=True)
+                # A restored Progress tab loads the overview before the user visits Now.
+                page.get_by_role("button", name="Progress", exact=True).click()
+                page.reload()
+                expect(page.locator("#progress-view")).to_be_visible()
+                expect(page.locator("#reminder-banner .need")).to_have_count(1)
                 page.get_by_role("button", name="Now", exact=True).click()
+                expect(reminder).to_be_visible()
                 reminder.get_by_role("button", name="Snooze 1 hour", exact=True).click()
                 expect(page.locator("#now-checks")).not_to_contain_text("Stretch, then open the draft")
                 page.get_by_role("button", name="Choose a task", exact=True).click()
