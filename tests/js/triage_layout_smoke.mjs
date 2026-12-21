@@ -48,4 +48,54 @@ assert(
 
 assert(Number(sw.match(/CACHE = "adhd-hub-shell-v(\d+)"/)?.[1]) >= 57, "PWA shell cache bumped for triage CSS");
 
+// Behavioral check: renderTriage() must populate #now-triage even when another view is active
+// so returning to Now after a non-Now overview reload does not lose triage checks.
+const makeEl = () => ({
+  hidden: true,
+  innerHTML: "",
+  querySelectorAll() {
+    return [];
+  },
+});
+const elements = {
+  "now-checks": makeEl(),
+  "now-reminders": makeEl(),
+  "now-triage": makeEl(),
+};
+globalThis.document = {
+  getElementById(id) {
+    return elements[id] || null;
+  },
+};
+const { state } = await import("../../src/adhd_hub/ui/js/state.js");
+const { renderTriage } = await import("../../src/adhd_hub/ui/js/now.js");
+
+const sample = [
+  {
+    id: "t-stale-1",
+    summary: "Revisit stalled draft",
+    needs_triage: true,
+    updated_at: "2026-12-01T00:00:00Z",
+  },
+];
+for (const screen of ["progress", "work", "now"]) {
+  state.activeScreen = screen;
+  renderTriage(sample);
+  assert(elements["now-triage"].hidden === false, `triage strip stays ready on ${screen}`);
+  assert(elements["now-checks"].hidden === false, `now-checks wrapper stays ready on ${screen}`);
+  assert(
+    elements["now-triage"].innerHTML.includes("Revisit stalled draft"),
+    `triage copy rendered while on ${screen}`
+  );
+  assert(
+    elements["now-triage"].innerHTML.includes("Yes, keep it") &&
+      elements["now-triage"].innerHTML.includes("Ask me next week"),
+    `triage actions rendered while on ${screen}`
+  );
+}
+renderTriage([]);
+assert(elements["now-triage"].hidden === true, "empty triage hides strip");
+assert(elements["now-triage"].innerHTML === "", "empty triage clears strip");
+assert(elements["now-checks"].hidden === true, "empty triage + hidden reminders hides wrapper");
+
 console.log("triage_layout_smoke: ok");
