@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.23.3](https://github.com/uniskela/adhd-hub/compare/v0.23.2...v0.23.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* **capture:** avoid splitting surrogate pairs at the share limit ([#396](https://github.com/uniskela/adhd-hub/issues/396)) ([abe9e86](https://github.com/uniskela/adhd-hub/commit/abe9e8664f4a1943c18140d38238a5a0411b7202))
+* **capture:** do not split surrogate pairs when clipping the thought title ([#398](https://github.com/uniskela/adhd-hub/issues/398)) ([72fd225](https://github.com/uniskela/adhd-hub/commit/72fd225cb86e791e1a4872677437c6b42fdbcb50))
+* **deps:** bump the github-actions group with 2 updates ([#400](https://github.com/uniskela/adhd-hub/issues/400)) ([5495d26](https://github.com/uniskela/adhd-hub/commit/5495d262d3ccc0a4fbf956f02c4dbf8173086f72))
+* **deps:** bump the python-dependencies group with 3 updates ([#405](https://github.com/uniskela/adhd-hub/issues/405)) ([a2e643b](https://github.com/uniskela/adhd-hub/commit/a2e643b628daf9f49ce37479cd2565b88271dacb))
+* **deps:** bump the python-dependencies group with 4 updates ([#399](https://github.com/uniskela/adhd-hub/issues/399)) ([9dd97a5](https://github.com/uniskela/adhd-hub/commit/9dd97a5ac79ba880ef6cf9053f891568f78e87bd))
+* **reminders:** keep due reminders visible when returning to Now ([#397](https://github.com/uniskela/adhd-hub/issues/397)) ([d801ef9](https://github.com/uniskela/adhd-hub/commit/d801ef93ca1c3ce07bc23e9e404bdbee8fbc03f3))
+
+
+### Documentation
+
+* bump version stamps to v0.23.2 ([#395](https://github.com/uniskela/adhd-hub/issues/395)) ([ce8ce9a](https://github.com/uniskela/adhd-hub/commit/ce8ce9aef2f7da3b0cbbd0f9fdc4746a50a3d30c))
+
 ## [0.23.2](https://github.com/uniskela/adhd-hub/compare/v0.23.1...v0.23.2) (2026-12-14)
 
 
