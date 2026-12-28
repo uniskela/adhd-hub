@@ -1099,12 +1099,13 @@ export function renderTriage(candidates) {
     const strip = $("now-triage");
     if (!strip) return;
     const items = (candidates || []).filter((t) => t && t.id && t.needs_triage !== false);
-    if (!items.length || state.activeScreen !== "now") {
+    if (!items.length) {
       strip.hidden = true;
       strip.innerHTML = "";
       syncNowChecks();
       return;
     }
+    // Now may be hidden when the overview loads. Keep its checks ready for navigation.
     strip.hidden = false;
     strip.innerHTML = items
       .slice(0, 2)
