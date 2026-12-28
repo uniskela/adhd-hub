@@ -26,6 +26,8 @@ from playwright.sync_api import expect, sync_playwright
 
 _CALENDAR_SUMMARY = "#completion-calendar > summary"
 _CALENDAR_BODY = ".completion-calendar-body"
+_PROGRESS_VIEW = "#progress-view"
+_BACKLOG_WIZARD_FULL = "#backlog-wizard-nav .backlog-wizard-full"
 
 
 def backlog_auth_regression(page, base, token):
@@ -243,7 +245,7 @@ def main():
                 expect(page.locator("#login-gate")).to_be_hidden()
                 expect(page.locator("#now-view")).to_be_visible()
                 expect(page.locator("#work-view")).to_be_hidden()
-                expect(page.locator("#progress-view")).to_be_hidden()
+                expect(page.locator(_PROGRESS_VIEW)).to_be_hidden()
                 page.get_by_role("button", name="Settings", exact=True).click()
                 page.get_by_role("tab", name="Account", exact=True).click()
                 page.get_by_role("button", name="Create password", exact=True).click()
@@ -364,7 +366,7 @@ def main():
                 # A restored Progress tab loads the overview before the user visits Now.
                 page.get_by_role("button", name="Progress", exact=True).click()
                 page.reload()
-                expect(page.locator("#progress-view")).to_be_visible()
+                expect(page.locator(_PROGRESS_VIEW)).to_be_visible()
                 expect(page.locator("#reminder-banner .need")).to_have_count(1)
                 page.get_by_role("button", name="Now", exact=True).click()
                 expect(reminder).to_be_visible()
@@ -498,6 +500,10 @@ def main():
                         date: `2026-10-${18 + i}`, added: i === 1 ? 2 : 0,
                         finished: i === 13 ? 5 : i === 6 ? 1 : 0,
                     }));
+                    const clearCalendarMonth = () => renderStats({
+                        ...overview,
+                        insights: { ...overview.insights, completion_days: [] },
+                    });
                     try {
                         renderStats({ ...overview, added_vs_finished: series });
                         check(el('activity-finished').textContent === '6', 'Finished total');
@@ -527,6 +533,8 @@ def main():
                         }));
                         const calendarOverview = { ...overview, insights: { ...overview.insights,
                             completion_days: completionDays, as_of: '2026-11-02', timezone: 'UTC' } };
+                        // Reset retained month key so fixture months overlapping wall-clock dates start on latest.
+                        clearCalendarMonth();
                         renderStats(calendarOverview);
                         const grid = el('completion-calendar-days');
                         check(grid.children.length === 78, 'Twelve-week calendar');
@@ -536,6 +544,8 @@ def main():
                         check(el('completion-calendar-page-label').textContent.includes('2026'), 'Calendar table month label');
                         el('completion-calendar-prev').click();
                         check(el('completion-calendar-table').children.length === 31, 'Calendar table earlier month');
+                        renderStats(calendarOverview);
+                        check(el('completion-calendar-table').children.length === 31, 'Keep selected month after live refresh');
                         el('completion-calendar-next').click();
                         check(el('completion-calendar-table').children.length === 2, 'Calendar table later month');
                         grid.children[1].focus();
@@ -550,6 +560,7 @@ def main():
                         check([...grid.children].every(d => d.dataset.level === '0'), 'Neutral quiet days');
                         check(el('completion-calendar-summary').textContent.includes('No recorded completions'), 'Calm empty calendar');
                     } finally {
+                        clearCalendarMonth();
                         renderStats(overview);
                     }
                 }""")
@@ -579,7 +590,7 @@ def main():
                 page.locator(_CALENDAR_SUMMARY).click()
                 expect(page.locator(_CALENDAR_BODY)).to_be_hidden()
                 page.reload()
-                expect(page.locator("#progress-view")).to_be_visible()
+                expect(page.locator(_PROGRESS_VIEW)).to_be_visible()
                 expect(page.locator(_CALENDAR_BODY)).to_be_hidden()
                 page.locator(_CALENDAR_SUMMARY).click()
                 expect(page.locator(_CALENDAR_BODY)).to_be_visible()
@@ -681,25 +692,35 @@ def main():
                 ] == 12
                 page.locator("#btn-backlog-open").click()
                 expect(page.locator("#backlog-view")).to_be_visible()
-                expect(page.locator("#backlog-wizard-nav .backlog-wizard")).to_be_visible()
-                expect(page.locator('#backlog-wizard-nav [aria-current="step"]')).to_contain_text(
+                expect(page.locator(_BACKLOG_WIZARD_FULL)).to_be_visible()
+                expect(
+                    page.locator(f'{_BACKLOG_WIZARD_FULL} [aria-current="step"]')
+                ).to_contain_text(
                     "Overview"
                 )
                 expect(page.locator("#backlog-overview-body")).to_contain_text(
-                    re.compile(r"Choose a project|No scan yet|Backlog tools")
+                    re.compile(r"Pick a project above|Choose a project|No scan yet|Backlog tools")
                 )
-                page.locator("#btn-backlog-scan").focus()
+                # Without a connected project/scan, Scan and Create plan stay disabled; wizard steps are keyboard-focusable.
+                expect(page.locator("#btn-backlog-scan")).to_be_disabled()
+                expect(page.locator("#btn-backlog-plan")).to_be_disabled()
+                page.locator("#backlog-project").select_option("my-website")
+                expect(page.locator("#btn-backlog-scan")).to_be_enabled()
+                expect(page.locator("#btn-backlog-plan")).to_be_disabled()
+                page.locator(f'{_BACKLOG_WIZARD_FULL} button[data-backlog-step="overview"]').focus()
                 page.keyboard.press("Tab")
-                expect(page.locator("#btn-backlog-plan")).to_be_focused()
+                expect(
+                    page.locator(f'{_BACKLOG_WIZARD_FULL} button[data-backlog-step="scan"]')
+                ).to_be_focused()
                 page.get_by_role("button", name="History", exact=True).click()
                 expect(page.locator('[data-backlog-panel="history"]')).to_be_visible()
                 expect(page.locator("#backlog-history-body")).to_contain_text(
                     "No migrations recorded"
                 )
-                # Without a plan, approve stays quiet (no confirmation dialog).
+                # Without a plan, approve stays disabled and quiet (no confirmation dialog).
                 page.get_by_role("button", name="Confirm import", exact=True).click()
                 expect(page.locator("#btn-backlog-approve-local")).to_be_visible()
-                page.locator("#btn-backlog-approve-local").click()
+                expect(page.locator("#btn-backlog-approve-local")).to_be_disabled()
                 expect(page.locator("#confirm-dialog")).to_be_hidden()
                 toast_close = page.locator("#toast-host .toast-close")
                 if toast_close.count():
